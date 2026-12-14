@@ -994,9 +994,16 @@ exit $LASTEXITCODE
         errors
     });
     let stdout = child.stdout.take().context("无法读取安装日志")?;
+    let mut recent_output = std::collections::VecDeque::new();
     for line in BufReader::new(stdout).lines() {
         match line {
-            Ok(line) => report.log(line),
+            Ok(line) => {
+                report.log(&line);
+                recent_output.push_back(line);
+                if recent_output.len() > 20 {
+                    recent_output.pop_front();
+                }
+            }
             Err(error) => report.log(format!("日志读取错误：{error}")),
         }
     }
@@ -1004,9 +1011,10 @@ exit $LASTEXITCODE
     let errors = stderr_reader.join().unwrap_or_default();
     ensure!(
         exit.success(),
-        "官方安装引擎执行失败（退出码 {:?}），请查看运行日志\n{}",
+        "官方安装引擎执行失败（退出码 {:?}），请查看运行日志\n{}\n{}",
         exit.code(),
-        errors
+        errors,
+        recent_output.into_iter().collect::<Vec<_>>().join("\n")
     );
     Ok(())
 }

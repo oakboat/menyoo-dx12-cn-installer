@@ -34,6 +34,12 @@ pub fn explain(message: &str) -> (&'static str, &'static str) {
             "检查目录与文件的写入权限及安全软件拦截记录，受保护目录可使用管理员身份运行。",
         );
     }
+    if lower.contains("wrong folder") {
+        return (
+            "运行目录不匹配",
+            "通过选择 EXE 指定实际启动的运行程序，并使用检测按钮确认目录。",
+        );
+    }
     if lower.contains("sha-256")
         || lower.contains("校验失败")
         || lower.contains("zip")
@@ -76,4 +82,26 @@ pub fn explain(message: &str) -> (&'static str, &'static str) {
         "操作未完成",
         "查看下方日志中的具体原因，处理后点击重试。可保存日志用于排查。",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_failures_have_chinese_solutions() {
+        for (message, expected) in [
+            ("保存下载缓存失败 os error 112", "磁盘空间不足"),
+            ("os error 32", "文件被占用或修改"),
+            ("Access is denied", "无法写入目标文件"),
+            ("SHA-256 校验失败", "安装包校验未通过"),
+            ("无法获取官方版本", "网络连接失败"),
+            ("WRONG FOLDER", "运行目录不匹配"),
+            ("操作已取消", "操作已取消"),
+        ] {
+            let (title, solution) = explain(message);
+            assert_eq!(title, expected);
+            assert!(!solution.is_empty());
+        }
+    }
 }

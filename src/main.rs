@@ -134,13 +134,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel_state = state.clone();
     ui.on_cancel_action(move || {
         let mut state = cancel_state.borrow_mut();
-        if let Some(control) = &state.control {
-            if !control.cancel() {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_cancellable(false);
-                }
-                return;
+        if let Some(control) = &state.control
+            && !control.cancel()
+        {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_cancellable(false);
             }
+            return;
         }
         if let Some(sender) = state.confirmation.take() {
             let _ = sender.send(false);

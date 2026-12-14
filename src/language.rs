@@ -40,7 +40,7 @@ fn replace_with_backup(
 ) -> Result<PathBuf> {
     let config_path = stuff_dir.join("menyooConfig.ini");
     let mut replacement = tempfile::NamedTempFile::new_in(stuff_dir)?;
-    replacement.write_all(&updated)?;
+    replacement.write_all(updated)?;
     replacement.as_file().sync_all()?;
     replacement
         .as_file()
@@ -52,7 +52,7 @@ fn replace_with_backup(
         .create_new(true)
         .write(true)
         .open(&backup_path)?;
-    backup.write_all(&original).context("备份原配置失败")?;
+    backup.write_all(original).context("备份原配置失败")?;
     backup.sync_all()?;
     drop(backup);
 
@@ -69,10 +69,12 @@ fn replace_with_backup(
 
 pub fn decode_config(bytes: &[u8]) -> Result<String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        ensure!(bytes.len() % 2 == 0, "UTF-16 配置文件长度异常");
+        ensure!(bytes.len().is_multiple_of(2), "UTF-16 配置文件长度异常");
         let little = bytes[0] == 0xff;
         let units: Vec<_> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 if little {
                     u16::from_le_bytes([pair[0], pair[1]])
@@ -94,17 +96,16 @@ pub fn current_language(stuff_dir: &Path) -> Result<String> {
             in_ui = line
                 .split_once(']')
                 .is_some_and(|(section, _)| section[1..].trim().eq_ignore_ascii_case("ui"));
-        } else if in_ui {
-            if let Some((key, value)) = line.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("language") {
-                    return Ok(value
-                        .split([';', '#'])
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned());
-                }
-            }
+        } else if in_ui
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("language")
+        {
+            return Ok(value
+                .split([';', '#'])
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned());
         }
     }
     Ok("默认语言".to_owned())
