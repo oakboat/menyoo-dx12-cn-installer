@@ -96,6 +96,9 @@ export component AppWindow inherits Window {
                 Button { text: "项目与许可"; clicked => { root.open-license(); } }
             }
         }
+        VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
         ScrollView {
         horizontal-stretch: 1;
         VerticalLayout {
@@ -215,7 +218,13 @@ export component AppWindow inherits Window {
                 Button { text: "保存日志"; clicked => { root.save-log(); } }
             }
             TextEdit { text <=> root.log-text; read-only: true; min-height: 110px; vertical-stretch: 1; wrap: word-wrap; }
+        }
+        }
             HorizontalLayout {
+                padding-left: 28px;
+                padding-right: 28px;
+                padding-top: 12px;
+                padding-bottom: 20px;
                 spacing: 12px;
                 Text { text: root.page == 2 ? "请先退出游戏和启动器，再执行卸载。" : "核心组件按上游许可供个人非商业使用。"; color: #71858c; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
                 Button { text: "打开目录"; enabled: !root.busy && root.target-path != ""; clicked => { root.open-target(); } }
@@ -228,7 +237,6 @@ export component AppWindow inherits Window {
                     clicked => { root.start-action(); }
                 }
             }
-        }
         }
     }
     if root.preview-visible: Rectangle {

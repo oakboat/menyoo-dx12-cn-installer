@@ -311,7 +311,8 @@ async fn download_release_async(
         report.progress(0.48, "使用已校验的缓存", &asset.name);
         return Ok(destination);
     }
-    let client = client(Duration::from_secs(300))?;
+    let client = client(Duration::from_secs(900))?;
+    let mut last_error = None;
     for (attempt, use_mirror) in [mirror, !mirror, mirror, !mirror].into_iter().enumerate() {
         report.control.check()?;
         let url = source_url(&asset.browser_download_url, use_mirror);
@@ -369,6 +370,10 @@ async fn download_release_async(
             }
             Err(error) => {
                 report.log(format!("本次下载失败，将切换下载源重试：{error:#}"));
+                if error.downcast_ref::<std::io::Error>().is_some() {
+                    return Err(error.context("保存下载缓存失败"));
+                }
+                last_error = Some(error);
                 if attempt < 3 {
                     report
                         .network(async {
@@ -380,7 +385,8 @@ async fn download_release_async(
             }
         }
     }
-    bail!("下载失败。请检查网络，或手动下载官方 ZIP 后导入。")
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("下载未完成")))
+        .context("下载失败。请检查网络，或手动下载官方 ZIP 后导入。")
 }
 
 fn extract_package(zip_path: &Path, stage: &Path, report: &Reporter) -> Result<PathBuf> {
