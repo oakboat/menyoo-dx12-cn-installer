@@ -29,6 +29,16 @@ pub fn set_chinese(stuff_dir: &Path) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
 
+    replace_with_backup(stuff_dir, &original, &updated, "before-chinese").map(Some)
+}
+
+fn replace_with_backup(
+    stuff_dir: &Path,
+    original: &[u8],
+    updated: &[u8],
+    label: &str,
+) -> Result<PathBuf> {
+    let config_path = stuff_dir.join("menyooConfig.ini");
     let mut replacement = tempfile::NamedTempFile::new_in(stuff_dir)?;
     replacement.write_all(&updated)?;
     replacement.as_file().sync_all()?;
@@ -37,7 +47,7 @@ pub fn set_chinese(stuff_dir: &Path) -> Result<Option<PathBuf>> {
         .set_permissions(fs::metadata(&config_path)?.permissions())?;
 
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let backup_path = stuff_dir.join(format!("menyooConfig.ini.before-chinese-{stamp}.bak"));
+    let backup_path = stuff_dir.join(format!("menyooConfig.ini.{label}-{stamp}.bak"));
     let mut backup = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -54,7 +64,70 @@ pub fn set_chinese(stuff_dir: &Path) -> Result<Option<PathBuf>> {
         .persist(&config_path)
         .map_err(|error| error.error)
         .context("无法保存菜单语言，请退出游戏并检查配置文件的写入权限")?;
-    Ok(Some(backup_path))
+    Ok(backup_path)
+}
+
+pub fn decode_config(bytes: &[u8]) -> Result<String> {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        ensure!(bytes.len() % 2 == 0, "UTF-16 配置文件长度异常");
+        let little = bytes[0] == 0xff;
+        let units: Vec<_> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| {
+                if little {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect();
+        return String::from_utf16(&units).context("UTF-16 配置编码无效");
+    }
+    Ok(String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).into_owned())
+}
+
+pub fn current_language(stuff_dir: &Path) -> Result<String> {
+    let text = decode_config(&fs::read(stuff_dir.join("menyooConfig.ini"))?)?;
+    let mut in_ui = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_ui = line
+                .split_once(']')
+                .is_some_and(|(section, _)| section[1..].trim().eq_ignore_ascii_case("ui"));
+        } else if in_ui {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("language") {
+                    return Ok(value
+                        .split([';', '#'])
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned());
+                }
+            }
+        }
+    }
+    Ok("默认语言".to_owned())
+}
+
+pub fn validate_backup(bytes: &[u8]) -> Result<()> {
+    let text = decode_config(bytes)?;
+    ensure!(
+        !text.contains('\0')
+            && text.lines().any(|line| {
+                let line = line.trim();
+                line.starts_with('[') && line.contains(']')
+            }),
+        "所选备份缺少 INI 配置节，请选择 menyooConfig.ini 的备份"
+    );
+    Ok(())
+}
+
+pub fn restore_config(stuff_dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    validate_backup(bytes)?;
+    let original = fs::read(stuff_dir.join("menyooConfig.ini"))
+        .context("无法读取当前配置，请先安装 Menyoo")?;
+    replace_with_backup(stuff_dir, &original, bytes, "before-restore")
 }
 
 fn chinese_config(original: &[u8]) -> Result<Vec<u8>> {
@@ -279,6 +352,25 @@ mod tests {
             b"[settings]\nopen_key=F4\n[ui]\nlanguage=zh-CN\n"
         );
         assert!(set_chinese(directory.path())?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_backs_up_current_bytes_and_reads_utf16_status() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = directory.path().join("menyooConfig.ini");
+        let original = b"[ui]\r\nlanguage=zh-CN\r\n";
+        fs::write(&config, original)?;
+        let mut restored = vec![0xff, 0xfe];
+        for unit in "[ui]\r\nlanguage=en-US ; test\r\n".encode_utf16() {
+            restored.extend_from_slice(&unit.to_le_bytes());
+        }
+        let backup = restore_config(directory.path(), &restored)?;
+        assert_eq!(fs::read(backup)?, original);
+        assert_eq!(fs::read(&config)?, restored);
+        assert_eq!(current_language(directory.path())?, "en-US");
+        assert!(restore_config(directory.path(), b"invalid backup").is_err());
+        assert_eq!(fs::read(&config)?, restored);
         Ok(())
     }
 }

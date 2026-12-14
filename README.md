@@ -2,6 +2,8 @@
 
 使用 Rust + Slint 编写的 Windows x64 图形安装器。按下方步骤编译后，双击 `dist/Menyoo-Installer.exe` 运行。
 
+也可以从 [Releases](https://github.com/oakboat/menyoo-dx12-cn-installer/releases) 下载 EXE 或带许可证的 ZIP，校验值见同版本 `SHA256SUMS.txt`。
+
 - 安装模式包括单机修改器、在线合作和完整安装。
 - 支持 GitHub 官方直连、`gh-proxy.com/https://github.com/...` 加速下载及本地官方 ZIP。
 - 在线下载核对官方文件大小，以及 GitHub API 提供的 SHA-256 摘要。本地 ZIP 校验结构和 x64 DLL。
@@ -11,10 +13,18 @@
 - 界面及操作状态为中文，详细引擎日志保留上游原文。
 - 安装与更新默认勾选“将 Menyoo 菜单语言设为简体中文”。已有安装可选择运行目录后点击“菜单设为中文”，下次启动运行程序后生效。
 - 语言设置写入 `menyooStuff/menyooConfig.ini` 的 `[ui] language = zh-CN`，修改前自动保存原配置备份，支持 UTF-8、UTF-16 和常见 ANSI 配置文件。
+- 写入前显示操作预览，包括实际目标、版本、模式、加载文件、脚本处理范围及将备份的现有文件，确认后执行。
+- 目录检测显示已安装版本、模式、加载方式、当前菜单语言与中文包状态，操作成功后自动刷新。
+- 下载显示速度、剩余大小与预计时间，失败时在所选源与备用源之间自动重试，最多四次。准备和下载阶段可取消，失败后可调整选项并点击重试。
+- 自动保存上次目录、下载源、本地 ZIP、安装模式和选项，下次启动恢复并检测目录。
+- 检测目标目录中的运行进程和父目录中的启动器，预览中提示配置回写及重启生效。受进程访问权限影响，检测范围会在状态中说明。
+- 点击“恢复配置备份”选择 `.bak` 或 `.ini`，确认来源和目标后恢复，恢复前会另存当前配置。支持语言修改备份、之前恢复的备份及卸载备份中的 `menyooConfig.ini`。
 
 选择实际运行程序的 EXE 或其目录，目录检测会检查附近 `bin`、`bins` 等位置。如果有多个候选，通过“选择 EXE”指定。首次安装默认单机模式，可自行切换。
 
 日志和下载缓存位于 `%LOCALAPPDATA%/MenyooDX12CnInstaller/`。卸载成功及失败恢复时保留的完整文件副本在其中的 `backups` 下，`files.json` 记录原始路径。完整副本还包含自定义插件、字体及语言文件。
+
+设置保存于同目录的 `settings.json`。菜单语言修改及恢复前的配置备份保存在目标 `menyooStuff` 目录，文件名含 `before-chinese` 或 `before-restore`。游戏运行时可能在退出时重新保存配置，建议退出游戏和启动器后修改，随后重新启动生效。
 
 ## 编译
 
@@ -36,6 +46,12 @@ cargo test --locked
 $env:MENYOO_TEST_ZIP = 'D:\Path\Menyoo-DX12-v4.3.0-Windows-x64.zip'
 cargo test --locked official_install_update_uninstall -- --ignored --nocapture
 ```
+
+## 自动构建与发布
+
+GitHub Actions 在推送 `main`、提交 PR 或手动触发时构建 Windows EXE，运行单元测试与使用官方 ZIP 的隔离安装测试，并上传构建产物。测试仅使用临时目录。
+
+推送与 `Cargo.toml` 版本一致的 `v*` 标签会创建公开 Release，上传独立 EXE、包含许可证与说明的 ZIP 和 SHA-256 校验文件。构建需要 GitHub 托管 Windows runner 和 Actions 的仓库写入权限。
 
 ## 项目与许可
 

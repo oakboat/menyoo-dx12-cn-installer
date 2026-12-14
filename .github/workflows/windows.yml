@@ -1,0 +1,85 @@
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Download official package for isolated integration tests
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'Menyoo-DX12-v4.3.0-Windows-x64.zip'
+          curl.exe --fail --location --retry 3 --output $package 'https://github.com/joeplenty/menyoo-dx12/releases/download/v4.3.0/Menyoo-DX12-v4.3.0-Windows-x64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to download official test package.' }
+          $expected = 'fe1ea250ff785b691837e513057045b210b65e29a9427b3563756651e3cb0782'
+          if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'Official test package SHA256 mismatch.'
+          }
+          "MENYOO_TEST_ZIP=$package" >> $env:GITHUB_ENV
+      - name: Run unit and isolated installation tests
+        run: cargo test --locked -- --include-ignored
+      - name: Build Windows EXE
+        shell: pwsh
+        run: ./build.ps1
+      - name: Package installer and checksums
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath README.md -Destination dist
+          Compress-Archive -Path dist/* -DestinationPath Menyoo-Installer-Windows-x64.zip
+          $files = @('dist/Menyoo-Installer.exe', 'Menyoo-Installer-Windows-x64.zip')
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $file)"
+          }
+          $lines | Set-Content -LiteralPath SHA256SUMS.txt -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Menyoo-Installer-Windows-x64
+          path: |
+            dist/*
+            Menyoo-Installer-Windows-x64.zip
+            SHA256SUMS.txt
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Select-String -LiteralPath Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag and Cargo version differ.' }
+          $notes = @'
+          Windows x64 中文安装器，支持在线或本地 ZIP 安装。
+
+          包含操作预览、安装状态、简体中文菜单设置、配置备份恢复、下载取消与重试、下载速度和剩余量、设置记忆、运行进程检测及中文错误处理提示。
+
+          下载 Menyoo-Installer-Windows-x64.zip 解压后运行，或直接下载 Menyoo-Installer.exe。校验值见 SHA256SUMS.txt。源码与许可证随本仓库公开提供，核心组件在安装时从官方获取。
+          '@
+          $notes | Set-Content -LiteralPath release-notes.md -Encoding utf8
+          gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --verify-tag --title "中文安装器 $version" --notes-file release-notes.md
+            if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
+          }
+          gh release upload $env:GITHUB_REF_NAME dist/Menyoo-Installer.exe Menyoo-Installer-Windows-x64.zip SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Release upload failed.' }

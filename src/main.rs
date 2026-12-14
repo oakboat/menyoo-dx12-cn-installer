@@ -1,11 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod control;
+mod diagnostics;
 mod engine;
 mod language;
+mod running;
+mod settings;
 
 use engine::{Event, Options, Reporter};
 use slint::ComponentHandle;
-use std::{fs, os::windows::process::CommandExt, process::Command, sync::mpsc, time::Duration};
+use std::{
+    cell::RefCell,
+    fs,
+    os::windows::process::CommandExt,
+    process::Command,
+    rc::Rc,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 slint::include_modules!();
 
@@ -24,17 +36,24 @@ fn append_log(ui: &AppWindow, message: &str) {
 }
 
 fn show_error(ui: &AppWindow, message: impl AsRef<str>) {
-    ui.set_failed(true);
-    ui.set_status("操作未完成".into());
-    ui.set_detail("请查看日志，调整设置后重试。".into());
+    let (title, solution) = diagnostics::explain(message.as_ref());
+    ui.set_failed(!message.as_ref().contains("操作已取消"));
+    ui.set_status(title.into());
+    ui.set_detail(solution.into());
     append_log(ui, message.as_ref());
 }
 
-fn start_action(ui: &AppWindow, sender: mpsc::Sender<Event>, page: i32) {
-    if ui.get_busy() {
-        return;
-    }
-    let options = Options {
+#[derive(Default)]
+struct ActionState {
+    control: Option<control::Control>,
+    previous: Option<Options>,
+    confirmation: Option<mpsc::Sender<bool>>,
+}
+
+type SharedState = Rc<RefCell<ActionState>>;
+
+fn read_options(ui: &AppWindow, page: i32) -> Options {
+    Options {
         page,
         target: ui.get_target_path().to_string(),
         zip: ui.get_zip_path().to_string(),
@@ -43,26 +62,29 @@ fn start_action(ui: &AppWindow, sender: mpsc::Sender<Event>, page: i32) {
         mirror: ui.get_use_mirror(),
         chaos: ui.get_chaos_pack(),
         chinese: ui.get_chinese_menu(),
-    };
+    }
+}
+
+fn start_action(
+    ui: &AppWindow,
+    sender: mpsc::Sender<Event>,
+    state: &SharedState,
+    options: Options,
+) {
+    if ui.get_busy() {
+        return;
+    }
     if options.target.trim().is_empty() {
         show_error(ui, "请先选择运行程序所在目录。");
         return;
     }
-    if page == 2 {
-        let confirmed = rfd::MessageDialog::new()
-            .set_title("确认备份并卸载")
-            .set_description(format!(
-                "将在下列目录备份用户数据并卸载 Menyoo DX12：\n\n{}\n\n请先退出游戏和启动器。",
-                options.target
-            ))
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .set_level(rfd::MessageLevel::Warning)
-            .show();
-        if confirmed != rfd::MessageDialogResult::Yes {
-            return;
-        }
-    }
+    let page = options.page;
+    let control = control::Control::default();
+    state.borrow_mut().control = Some(control.clone());
+    state.borrow_mut().previous = Some(options.clone());
     ui.set_busy(true);
+    ui.set_cancellable(true);
+    ui.set_can_retry(false);
     ui.set_failed(false);
     ui.set_progress(0.0);
     ui.set_status("正在准备".into());
@@ -76,7 +98,7 @@ fn start_action(ui: &AppWindow, sender: mpsc::Sender<Event>, page: i32) {
     );
     std::thread::spawn(move || {
         let result = (|| -> anyhow::Result<String> {
-            let reporter = Reporter::new(sender.clone())?;
+            let reporter = Reporter::interactive(sender.clone(), control)?;
             engine::execute(options, &reporter)
         })();
         let _ = sender.send(Event::Finished(
@@ -92,6 +114,93 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .select()?;
     let ui = AppWindow::new()?;
     let (sender, receiver) = mpsc::channel::<Event>();
+    let state = SharedState::default();
+    ui.set_app_version(format!("Rust + Slint  /  v{}", env!("CARGO_PKG_VERSION")).into());
+    match settings::load() {
+        Ok(options) => {
+            ui.set_page(options.page);
+            ui.set_target_path(options.target.into());
+            ui.set_zip_path(options.zip.into());
+            ui.set_mode_index(options.mode);
+            ui.set_proxy_index(options.proxy);
+            ui.set_use_mirror(options.mirror);
+            ui.set_chaos_pack(options.chaos);
+            ui.set_chinese_menu(options.chinese);
+        }
+        Err(error) => append_log(&ui, &format!("读取上次设置失败，已使用默认值。{error:#}")),
+    }
+
+    let weak = ui.as_weak();
+    let cancel_state = state.clone();
+    ui.on_cancel_action(move || {
+        let mut state = cancel_state.borrow_mut();
+        if let Some(control) = &state.control {
+            if !control.cancel() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_cancellable(false);
+                }
+                return;
+            }
+        }
+        if let Some(sender) = state.confirmation.take() {
+            let _ = sender.send(false);
+        }
+        if let Some(ui) = weak.upgrade() {
+            ui.set_preview_visible(false);
+            ui.set_cancellable(false);
+            ui.set_status("正在取消，请稍候".into());
+        }
+    });
+
+    let weak = ui.as_weak();
+    let confirm_state = state.clone();
+    ui.on_confirm_action(move || {
+        if let Some(sender) = confirm_state.borrow_mut().confirmation.take() {
+            let _ = sender.send(true);
+        }
+        if let Some(ui) = weak.upgrade() {
+            ui.set_preview_visible(false);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let restore_sender = sender.clone();
+    let restore_state = state.clone();
+    ui.on_restore_config(move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if ui.get_busy() {
+            return;
+        }
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("选择 menyooConfig.ini 备份")
+            .set_directory(std::path::Path::new(ui.get_target_path().as_str()).join("menyooStuff"))
+            .add_filter("菜单配置备份", &["bak", "ini"])
+            .pick_file()
+        {
+            let mut options = read_options(&ui, 4);
+            options.zip = path.display().to_string();
+            start_action(&ui, restore_sender.clone(), &restore_state, options);
+        }
+    });
+
+    let weak = ui.as_weak();
+    let retry_sender = sender.clone();
+    let retry_state = state.clone();
+    ui.on_retry_action(move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        let previous = retry_state.borrow().previous.clone();
+        if let Some(previous) = previous {
+            let mut options = read_options(&ui, previous.page);
+            if previous.page == 4 {
+                options.zip = previous.zip;
+            }
+            start_action(&ui, retry_sender.clone(), &retry_state, options);
+        }
+    });
 
     let weak = ui.as_weak();
     ui.on_browse_folder(move || {
@@ -137,6 +246,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weak = ui.as_weak();
     let inspect_sender = sender.clone();
+    let inspect_state = state.clone();
     ui.on_inspect_target(move || {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -150,8 +260,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         ui.set_busy(true);
+        ui.set_cancellable(false);
+        ui.set_can_retry(false);
+        inspect_state.borrow_mut().previous = None;
         ui.set_failed(false);
         ui.set_status("正在检测目录".into());
+        ui.set_progress(0.0);
         let sender = inspect_sender.clone();
         std::thread::spawn(move || match engine::inspect(&path) {
             Ok(inspection) => {
@@ -166,6 +280,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weak = ui.as_weak();
     let release_sender = sender.clone();
+    let release_state = state.clone();
     ui.on_check_release(move || {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -174,13 +289,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         ui.set_busy(true);
+        let control = control::Control::default();
+        release_state.borrow_mut().control = Some(control.clone());
+        release_state.borrow_mut().previous = None;
+        ui.set_cancellable(true);
+        ui.set_can_retry(false);
         ui.set_failed(false);
         ui.set_status("正在检查版本".into());
+        ui.set_progress(0.0);
         let mirror = ui.get_use_mirror();
         let sender = release_sender.clone();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<String> {
-                let reporter = Reporter::new(sender.clone())?;
+                let reporter = Reporter::interactive(sender.clone(), control)?;
                 let release = engine::latest_release(mirror, &reporter)?;
                 let _ = sender.send(Event::Release(release.tag_name.clone()));
                 Ok(format!("最新官方版本：{}", release.tag_name))
@@ -193,18 +314,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let weak = ui.as_weak();
     let action_sender = sender.clone();
+    let action_state = state.clone();
     ui.on_start_action(move || {
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        start_action(&ui, action_sender.clone(), ui.get_page());
+        start_action(
+            &ui,
+            action_sender.clone(),
+            &action_state,
+            read_options(&ui, ui.get_page()),
+        );
     });
 
     let weak = ui.as_weak();
     let language_sender = sender.clone();
+    let language_state = state.clone();
     ui.on_set_chinese(move || {
         if let Some(ui) = weak.upgrade() {
-            start_action(&ui, language_sender.clone(), 3);
+            start_action(
+                &ui,
+                language_sender.clone(),
+                &language_state,
+                read_options(&ui, 3),
+            );
         }
     });
 
@@ -259,12 +392,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 append_log(&ui, "正在执行任务，请等待完成后关闭窗口。");
                 return slint::CloseRequestResponse::KeepWindowShown;
             }
+            if let Err(error) = settings::save(&read_options(&ui, ui.get_page())) {
+                append_log(&ui, &format!("保存设置失败 {error:#}"));
+            }
         }
         slint::CloseRequestResponse::HideWindow
     });
 
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
+    let mut saved_options = read_options(&ui, ui.get_page());
+    let mut pending_options = saved_options.clone();
+    let mut changed_at = Instant::now();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(100),
@@ -272,6 +411,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            let options = read_options(&ui, ui.get_page());
+            if options != pending_options {
+                pending_options = options;
+                changed_at = Instant::now();
+            }
+            if saved_options != pending_options
+                && changed_at.elapsed() >= Duration::from_millis(500)
+            {
+                if let Err(error) = settings::save(&pending_options) {
+                    append_log(&ui, &format!("保存设置失败 {error:#}"));
+                }
+                saved_options = pending_options.clone();
+            }
             ui.set_download_label(
                 if ui.get_use_mirror() {
                     "下载源 · gh-proxy.com（连接失败自动尝试官方直连）"
@@ -299,8 +451,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Event::Release(version) => {
                         ui.set_version_label(format!("最新版本 {version}").into())
                     }
+                    Event::Preview(description, confirmation) => {
+                        ui.set_preview_text(description.into());
+                        ui.set_preview_visible(true);
+                        ui.set_status("等待确认操作预览".into());
+                        state.borrow_mut().confirmation = Some(confirmation);
+                    }
+                    Event::Writing => ui.set_cancellable(false),
                     Event::Finished(result) => {
                         ui.set_busy(false);
+                        ui.set_cancellable(false);
+                        ui.set_preview_visible(false);
+                        state.borrow_mut().confirmation = None;
+                        state.borrow_mut().control = None;
                         match result {
                             Ok(message) => {
                                 ui.set_failed(false);
@@ -315,13 +478,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_detail(message.lines().next().unwrap_or_default().into());
                                 append_log(&ui, &message);
                             }
-                            Err(message) => show_error(&ui, message),
+                            Err(message) => {
+                                ui.set_can_retry(state.borrow().previous.is_some());
+                                show_error(&ui, message);
+                            }
                         }
                     }
                 }
             }
         },
     );
+    if !ui.get_target_path().is_empty() {
+        ui.invoke_inspect_target();
+    }
     ui.run()?;
     Ok(())
 }

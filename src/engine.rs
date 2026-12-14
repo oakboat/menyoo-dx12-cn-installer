@@ -1,6 +1,7 @@
+use crate::control::Control;
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::blocking::Client;
-use serde::Deserialize;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -9,7 +10,10 @@ use std::{
     os::windows::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, mpsc::Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Sender},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -24,6 +28,8 @@ pub enum Event {
     Progress(f32, String, String),
     Inspected(Inspection),
     Release(String),
+    Preview(String, Sender<bool>),
+    Writing,
     Finished(Result<String, String>),
 }
 
@@ -31,6 +37,8 @@ pub enum Event {
 pub struct Reporter {
     sender: Sender<Event>,
     file: Arc<Mutex<File>>,
+    control: Control,
+    interactive: bool,
 }
 
 impl Reporter {
@@ -41,9 +49,49 @@ impl Reporter {
         let reporter = Self {
             sender,
             file: Arc::new(Mutex::new(File::create(&path)?)),
+            control: Control::default(),
+            interactive: false,
         };
         reporter.log(format!("日志文件：{}", path.display()));
         Ok(reporter)
+    }
+
+    pub fn interactive(sender: Sender<Event>, control: Control) -> Result<Self> {
+        let mut reporter = Self::new(sender)?;
+        reporter.control = control;
+        reporter.interactive = true;
+        Ok(reporter)
+    }
+
+    fn confirm(&self, description: String) -> Result<()> {
+        self.control.check()?;
+        self.log(&description);
+        if self.interactive {
+            let (sender, receiver) = mpsc::channel();
+            self.sender.send(Event::Preview(description, sender))?;
+            loop {
+                self.control.check()?;
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Ok(true) => break,
+                    Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => bail!("操作已取消"),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+        self.control.begin_writing()?;
+        let _ = self.sender.send(Event::Writing);
+        Ok(())
+    }
+
+    async fn network<T>(&self, future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        let mut future = std::pin::pin!(future);
+        loop {
+            self.control.check()?;
+            if let Ok(result) = tokio::time::timeout(Duration::from_millis(100), &mut future).await
+            {
+                return result;
+            }
+        }
     }
 
     pub fn log(&self, message: impl AsRef<str>) {
@@ -64,7 +112,8 @@ impl Reporter {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Options {
     pub page: i32,
     pub target: String,
@@ -74,6 +123,21 @@ pub struct Options {
     pub mirror: bool,
     pub chaos: bool,
     pub chinese: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            page: 0,
+            target: String::new(),
+            zip: String::new(),
+            mode: 0,
+            proxy: 0,
+            mirror: true,
+            chaos: false,
+            chinese: true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -120,8 +184,12 @@ fn timestamp() -> String {
 
 fn client(timeout: Duration) -> Result<Client> {
     Ok(Client::builder()
-        .user_agent("Menyoo-DX12-Chinese-Installer/0.1.0")
+        .user_agent(concat!(
+            "Menyoo-DX12-Chinese-Installer/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(20))
         .timeout(timeout)
         .build()?)
 }
@@ -135,15 +203,29 @@ pub fn source_url(url: &str, mirror: bool) -> String {
 }
 
 pub fn latest_release(mirror: bool, report: &Reporter) -> Result<Release> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(latest_release_async(mirror, report))
+}
+
+async fn latest_release_async(mirror: bool, report: &Reporter) -> Result<Release> {
     let client = client(Duration::from_secs(45))?;
     for use_mirror in [mirror, !mirror] {
         let url = source_url(REPO, use_mirror);
         report.log(format!("检查官方版本：{url}"));
-        let result = client
-            .get(&url)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json::<Release>());
+        let result = report
+            .network(async {
+                Ok(client
+                    .get(&url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Release>()
+                    .await?)
+            })
+            .await;
+        report.control.check()?;
         match result {
             Ok(release) => {
                 ensure!(!release.tag_name.is_empty(), "版本信息为空");
@@ -198,6 +280,17 @@ fn verify_asset(path: &Path, asset: &Asset) -> Result<()> {
 }
 
 fn download_release(release: &Release, mirror: bool, report: &Reporter) -> Result<PathBuf> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(download_release_async(release, mirror, report))
+}
+
+async fn download_release_async(
+    release: &Release,
+    mirror: bool,
+    report: &Reporter,
+) -> Result<PathBuf> {
     let asset = official_asset(release)?;
     ensure!(
         asset
@@ -218,42 +311,48 @@ fn download_release(release: &Release, mirror: bool, report: &Reporter) -> Resul
         report.progress(0.48, "使用已校验的缓存", &asset.name);
         return Ok(destination);
     }
-    let client = client(Duration::from_secs(900))?;
-    for use_mirror in [mirror, !mirror] {
+    let client = client(Duration::from_secs(300))?;
+    for (attempt, use_mirror) in [mirror, !mirror, mirror, !mirror].into_iter().enumerate() {
+        report.control.check()?;
         let url = source_url(&asset.browser_download_url, use_mirror);
-        report.log(format!("下载地址：{url}"));
+        report.log(format!("下载尝试 {} / 4，地址 {url}", attempt + 1));
         let mut partial = tempfile::NamedTempFile::new_in(&cache)?;
-        let result = (|| -> Result<()> {
-            let mut response = client.get(&url).send()?.error_for_status()?;
-            let mut buffer = [0u8; 128 * 1024];
-            let mut received = 0u64;
-            let mut last_update = Instant::now();
-            loop {
-                let read = response.read(&mut buffer)?;
-                if read == 0 {
-                    break;
+        let result = report
+            .network(async {
+                let mut response = client.get(&url).send().await?.error_for_status()?;
+                let mut received = 0u64;
+                let started = Instant::now();
+                let mut last_update = Instant::now();
+                while let Some(chunk) = response.chunk().await? {
+                    report.control.check()?;
+                    partial.write_all(&chunk)?;
+                    received += chunk.len() as u64;
+                    ensure!(received <= asset.size, "下载内容超出官方文件大小");
+                    if last_update.elapsed() >= Duration::from_millis(350) {
+                        let fraction = received as f32 / asset.size.max(1) as f32;
+                        let speed = received as f64 / started.elapsed().as_secs_f64().max(0.001);
+                        let remaining = asset.size.saturating_sub(received);
+                        report.progress(
+                            0.08 + fraction * 0.38,
+                            "正在下载官方安装包",
+                            format!(
+                                "{:.1} / {:.1} MB · {:.2} MB/s · 剩余 {:.1} MB · 约 {:.0} 秒",
+                                received as f64 / 1_048_576.0,
+                                asset.size as f64 / 1_048_576.0,
+                                speed / 1_048_576.0,
+                                remaining as f64 / 1_048_576.0,
+                                remaining as f64 / speed.max(1.0)
+                            ),
+                        );
+                        last_update = Instant::now();
+                    }
                 }
-                partial.write_all(&buffer[..read])?;
-                received += read as u64;
-                ensure!(received <= asset.size, "下载内容超出官方文件大小");
-                if last_update.elapsed() >= Duration::from_millis(350) {
-                    let fraction = received as f32 / asset.size.max(1) as f32;
-                    report.progress(
-                        0.08 + fraction * 0.38,
-                        "正在下载官方安装包",
-                        format!(
-                            "{:.1} / {:.1} MB",
-                            received as f64 / 1_048_576.0,
-                            asset.size as f64 / 1_048_576.0
-                        ),
-                    );
-                    last_update = Instant::now();
-                }
-            }
-            partial.flush()?;
-            verify_asset(partial.path(), asset)?;
-            Ok(())
-        })();
+                partial.flush()?;
+                verify_asset(partial.path(), asset)?;
+                Ok(())
+            })
+            .await;
+        report.control.check()?;
         match result {
             Ok(()) => {
                 partial.persist(&destination).map_err(|e| e.error)?;
@@ -268,7 +367,17 @@ fn download_release(release: &Release, mirror: bool, report: &Reporter) -> Resul
                 );
                 return Ok(destination);
             }
-            Err(error) => report.log(format!("当前下载源失败，尝试另一下载源：{error:#}")),
+            Err(error) => {
+                report.log(format!("本次下载失败，将切换下载源重试：{error:#}"));
+                if attempt < 3 {
+                    report
+                        .network(async {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            Ok(())
+                        })
+                        .await?;
+                }
+            }
         }
     }
     bail!("下载失败。请检查网络，或手动下载官方 ZIP 后导入。")
@@ -281,6 +390,7 @@ fn extract_package(zip_path: &Path, stage: &Path, report: &Reporter) -> Result<P
     let mut total_size = 0u64;
     let mut seen = BTreeSet::new();
     for index in 0..archive.len() {
+        report.control.check()?;
         let mut entry = archive.by_index(index)?;
         let path = entry.enclosed_name().context("ZIP 包含越界路径")?;
         ensure!(
@@ -516,7 +626,7 @@ pub fn inspect(path: &str) -> Result<Inspection> {
         format!(
             "已安装 {} · {}",
             version.trim(),
-            mode_label(mode.unwrap_or(2))
+            mode.map(mode_label).unwrap_or("模式未知")
         )
     } else if is_dx12_directory(&target) {
         "已检测到 Windows x64 DX12 运行程序。".to_owned()
@@ -530,9 +640,30 @@ pub fn inspect(path: &str) -> Result<Inspection> {
     } else {
         ""
     };
+    let stuff = target.join("menyooStuff");
+    let language =
+        crate::language::current_language(&stuff).unwrap_or_else(|_| "配置缺失或无法读取".into());
+    let pack = match fs::read(stuff.join("languages/zh-CN.json")) {
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value)
+                if value["code"] == "zh-CN"
+                    && value["strings"]
+                        .as_object()
+                        .is_some_and(|map| !map.is_empty()) =>
+            {
+                "完整"
+            }
+            _ => "无效，需修复",
+        },
+        Err(_) => "缺失或无法读取",
+    };
+    let proxy = existing_proxy(&target)?.unwrap_or("未检测到");
+    let running = crate::running::describe(&target);
     Ok(Inspection {
         target,
-        description: format!("{description}{conflict}"),
+        description: format!(
+            "{description}{conflict}\n加载方式 {proxy} · 菜单语言 {language} · 中文包 {pack}\n{running}"
+        ),
         mode,
     })
 }
@@ -841,12 +972,20 @@ exit $LASTEXITCODE
     let stderr = child.stderr.take().context("无法读取错误日志")?;
     let stderr_report = report.clone();
     let stderr_reader = std::thread::spawn(move || {
+        let mut errors = String::new();
         for line in BufReader::new(stderr).lines() {
             match line {
-                Ok(line) => stderr_report.log(line),
+                Ok(line) => {
+                    stderr_report.log(&line);
+                    if errors.len() < 16_000 {
+                        errors.push_str(&line);
+                        errors.push('\n');
+                    }
+                }
                 Err(_) => break,
             }
         }
+        errors
     });
     let stdout = child.stdout.take().context("无法读取安装日志")?;
     for line in BufReader::new(stdout).lines() {
@@ -856,11 +995,12 @@ exit $LASTEXITCODE
         }
     }
     let exit = child.wait()?;
-    let _ = stderr_reader.join();
+    let errors = stderr_reader.join().unwrap_or_default();
     ensure!(
         exit.success(),
-        "官方安装引擎执行失败（退出码 {:?}），请查看运行日志",
-        exit.code()
+        "官方安装引擎执行失败（退出码 {:?}），请查看运行日志\n{}",
+        exit.code(),
+        errors
     );
     Ok(())
 }
@@ -893,10 +1033,30 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
     report.log(format!("实际操作目录：{}", target.display()));
     report.log(&inspection.description);
     if options.page == 3 {
+        report.confirm(format!("将菜单设为简体中文\n\n运行目录 {}\n配置文件 menyooStuff\\menyooConfig.ini\n将先保存 before-chinese 备份，再写入 [ui] language = zh-CN。\n\n{}\n\n游戏退出时可能回写配置，语言于下次启动生效。", target.display(), crate::running::describe(target)))?;
         report.progress(0.5, "正在设置简体中文", "检查语言包并备份菜单配置");
         configure_chinese(target, report)?;
+        if let Ok(inspection) = inspect(&target.to_string_lossy()) {
+            let _ = report.sender.send(Event::Inspected(inspection));
+        }
         report.progress(1.0, "语言设置完成", "下次启动运行程序后生效");
         return Ok("菜单语言已设为简体中文，下次启动运行程序后生效。".to_owned());
+    }
+    if options.page == 4 {
+        let source = PathBuf::from(&options.zip);
+        let bytes = fs::read(&source).context("无法读取所选配置备份")?;
+        crate::language::validate_backup(&bytes)?;
+        let stuff = target.join("menyooStuff");
+        reject_reparse(&stuff)?;
+        reject_reparse(&stuff.join("menyooConfig.ini"))?;
+        report.confirm(format!("恢复菜单配置备份\n\n备份来源 {}\n恢复到 {}\n\n将先保存当前配置为 before-restore 备份，再原样恢复所选配置。\n\n{}\n游戏退出时可能回写配置，请退出后恢复，下次启动生效。", source.display(), stuff.join("menyooConfig.ini").display(), crate::running::describe(target)))?;
+        let backup = crate::language::restore_config(&stuff, &bytes)?;
+        report.log(format!("恢复前配置备份 {}", backup.display()));
+        if let Ok(inspection) = inspect(&target.to_string_lossy()) {
+            let _ = report.sender.send(Event::Inspected(inspection));
+        }
+        report.progress(1.0, "配置恢复完成", "下次启动运行程序后生效");
+        return Ok("所选菜单配置已恢复，恢复前的配置也已备份。".into());
     }
     let existing = existing_proxy(target)?;
     if options.page != 0 {
@@ -910,7 +1070,7 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
             "此目录没有 EXE，请选择实际运行程序所在目录"
         );
     }
-    let mode = if options.page == 1 {
+    let mode = if options.page == 1 || options.page == 2 {
         installed_mode(target).unwrap_or(2)
     } else {
         options.mode
@@ -923,7 +1083,7 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
     let proxy = if options.page == 1 {
         choose_proxy(target, 0)?
     } else if options.page == 2 {
-        "dxgi"
+        existing.unwrap_or("dxgi")
     } else {
         choose_proxy(target, options.proxy)?
     };
@@ -936,7 +1096,13 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
             workspace.path().join("scripts/install.ps1"),
             OFFICIAL_SCRIPT,
         )?;
-        (workspace.path().to_owned(), String::new())
+        (
+            workspace.path().to_owned(),
+            fs::read_to_string(target.join("menyooStuff/version.txt"))
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+        )
     } else {
         let (zip, version) = if options.zip.trim().is_empty() {
             report.progress(
@@ -982,6 +1148,55 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
         }
         (root, version)
     };
+    let backup_files = affected_files(target)?;
+    let destination = match proxy {
+        "version" => "version.dll",
+        "mods" => "mods/MenyooDX12.dll",
+        _ => "dxgi.dll",
+    };
+    let action = if options.page == 2 {
+        "卸载"
+    } else if options.page == 1 {
+        "更新 / 修复"
+    } else {
+        "安装 / 切换模式"
+    };
+    let mut preview = format!(
+        "确认{action}\n\n运行目录 {}\n版本 {}\n模式 {}\n加载文件 {}\n中文菜单 {}\n\n{}\n\n",
+        target.display(),
+        if version.is_empty() {
+            "本机安装版本"
+        } else {
+            &version
+        },
+        mode_label(mode),
+        target.join(destination).display(),
+        if options.chinese && options.page != 2 {
+            "设为 zh-CN，修改前备份配置"
+        } else {
+            "沿用当前设置"
+        },
+        crate::running::describe(target)
+    );
+    if options.page == 2 {
+        preview.push_str("将由官方脚本备份用户数据，移除 Menyoo 组件并恢复共存 DLL。\n");
+    } else {
+        preview.push_str(if options.chaos && mode != 1 {
+            "Chaos 扩展 已选择\n"
+        } else {
+            "Chaos 扩展 本次未选择安装\n"
+        });
+        preview.push_str(&format!("将写入或替换 {destination}，刷新 menyooStuff 中的语言包、安装标记、版本、维护脚本及所选扩展。官方脚本按已安装内容判断语言包与附带数据的更新。\n现有菜单配置由官方脚本保留，勾选中文菜单时会修改语言项。\n"));
+    }
+    preview.push_str(&format!(
+        "\n操作前将备份以下 {} 个现有文件，失败时用于恢复\n",
+        backup_files.len()
+    ));
+    for file in &backup_files {
+        preview.push_str(&format!("{}\n", file.display()));
+    }
+    preview.push_str("\n确认后开始备份与写入，请等待操作结束。完成后重新启动游戏。\n");
+    report.confirm(preview)?;
     report.progress(0.68, "正在备份安装相关文件", "备份完成后开始写入");
     let snapshot = Snapshot::capture(target, report)?;
     report.progress(
@@ -1068,6 +1283,9 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
             target.display()
         )
     };
+    if let Ok(inspection) = inspect(&target.to_string_lossy()) {
+        let _ = report.sender.send(Event::Inspected(inspection));
+    }
     report.progress(1.0, "操作完成", "完整日志已保存到本机应用数据目录");
     Ok(message)
 }
@@ -1097,6 +1315,71 @@ pub fn show_license() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_network_future_can_be_cancelled() -> Result<()> {
+        let (sender, _) = mpsc::channel();
+        let control = Control::default();
+        let report = Reporter::interactive(sender, control.clone())?;
+        let cancelling = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            control.cancel();
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let start = Instant::now();
+        let result = runtime.block_on(report.network(std::future::pending::<Result<()>>()));
+        cancelling.join().unwrap();
+        assert!(result.unwrap_err().to_string().contains("已取消"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_preview_waits_for_confirmation_and_cancel_preserves_files() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let stuff = directory.path().join("menyooStuff");
+        fs::create_dir(&stuff)?;
+        let config = stuff.join("menyooConfig.ini");
+        let original = b"[ui]\nlanguage=zh-CN\n";
+        fs::write(&config, original)?;
+        let backup = directory.path().join("selected.bak");
+        fs::write(&backup, b"[ui]\nlanguage=en-US\n")?;
+        for accept in [false, true] {
+            let (sender, receiver) = mpsc::channel();
+            let control = Control::default();
+            let reporter = Reporter::interactive(sender, control)?;
+            let options = Options {
+                page: 4,
+                target: directory.path().display().to_string(),
+                zip: backup.display().to_string(),
+                ..Options::default()
+            };
+            let worker = std::thread::spawn(move || execute(options, &reporter));
+            loop {
+                if let Event::Preview(text, confirmation) =
+                    receiver.recv_timeout(Duration::from_secs(10))?
+                {
+                    assert!(text.contains("恢复菜单配置备份"));
+                    assert_eq!(fs::read(&config)?, original);
+                    assert_eq!(fs::read_dir(&stuff)?.count(), 1);
+                    confirmation.send(accept)?;
+                    break;
+                }
+            }
+            let result = worker.join().unwrap();
+            if accept {
+                result?;
+                assert_eq!(fs::read(&config)?, fs::read(&backup)?);
+                assert_eq!(fs::read_dir(&stuff)?.count(), 2);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("已取消"));
+                assert_eq!(fs::read(&config)?, original);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn proxy_url_preserves_the_official_url() {
