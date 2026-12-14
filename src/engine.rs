@@ -73,6 +73,7 @@ pub struct Options {
     pub proxy: i32,
     pub mirror: bool,
     pub chaos: bool,
+    pub chinese: bool,
 }
 
 #[derive(Clone)]
@@ -891,6 +892,12 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
     }
     report.log(format!("实际操作目录：{}", target.display()));
     report.log(&inspection.description);
+    if options.page == 3 {
+        report.progress(0.5, "正在设置简体中文", "检查语言包并备份菜单配置");
+        configure_chinese(target, report)?;
+        report.progress(1.0, "语言设置完成", "下次启动运行程序后生效");
+        return Ok("菜单语言已设为简体中文，下次启动运行程序后生效。".to_owned());
+    }
     let existing = existing_proxy(target)?;
     if options.page != 0 {
         ensure!(
@@ -1018,6 +1025,9 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
             if !version.is_empty() {
                 fs::write(target.join("menyooStuff/version.txt"), &version)?;
             }
+            if options.chinese {
+                configure_chinese(target, report)?;
+            }
         }
         Ok(())
     })();
@@ -1060,6 +1070,17 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
     };
     report.progress(1.0, "操作完成", "完整日志已保存到本机应用数据目录");
     Ok(message)
+}
+
+fn configure_chinese(target: &Path, report: &Reporter) -> Result<()> {
+    let stuff = target.join("menyooStuff");
+    reject_reparse(&stuff)?;
+    reject_reparse(&stuff.join("menyooConfig.ini"))?;
+    if let Some(backup) = crate::language::set_chinese(&stuff)? {
+        report.log(format!("原菜单配置已备份：{}", backup.display()));
+    }
+    report.log("菜单语言已确认：[ui] language = zh-CN。");
+    Ok(())
 }
 
 pub fn show_license() -> Result<()> {
@@ -1152,6 +1173,56 @@ mod tests {
     }
 
     #[test]
+    fn language_only_action_uses_existing_installation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path();
+        let stuff = target.join("menyooStuff");
+        fs::create_dir_all(stuff.join("languages"))?;
+        fs::write(
+            stuff.join("languages/zh-CN.json"),
+            br#"{"code":"zh-CN","strings":{"Settings":"test"}}"#,
+        )?;
+        fs::write(
+            stuff.join("menyooConfig.ini"),
+            b"[settings]\nopen_key=F4\n[ui]\nlanguage=en-US\n",
+        )?;
+        fs::write(target.join("dxgi.dll"), b"existing third party DLL")?;
+        let (sender, _) = std::sync::mpsc::channel();
+        let reporter = Reporter::new(sender)?;
+        let options = Options {
+            page: 3,
+            target: target.display().to_string(),
+            zip: "missing.zip".to_owned(),
+            mode: 0,
+            proxy: 0,
+            mirror: true,
+            chaos: false,
+            chinese: true,
+        };
+        execute(options.clone(), &reporter)?;
+        execute(options, &reporter)?;
+        assert_eq!(
+            fs::read(stuff.join("menyooConfig.ini"))?,
+            b"[settings]\nopen_key=F4\n[ui]\nlanguage=zh-CN\n"
+        );
+        assert_eq!(
+            fs::read(target.join("dxgi.dll"))?,
+            b"existing third party DLL"
+        );
+        let backups = fs::read_dir(stuff)?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("menyooConfig.ini.before-chinese-")
+            })
+            .count();
+        assert_eq!(backups, 1);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "需要 MENYOO_TEST_ZIP 指向官方 ZIP，仅操作临时测试目录"]
     fn official_install_update_uninstall() -> Result<()> {
         let zip = std::env::var("MENYOO_TEST_ZIP").context("请设置 MENYOO_TEST_ZIP")?;
@@ -1170,6 +1241,7 @@ mod tests {
             proxy: 0,
             mirror: true,
             chaos: false,
+            chinese: false,
         };
         execute(options.clone(), &reporter)?;
         assert!(is_menyoo(&target.join("version.dll"))?);
@@ -1228,9 +1300,14 @@ mod tests {
                 proxy,
                 mirror: true,
                 chaos: mode == 2,
+                chinese: true,
             };
             execute(options.clone(), &reporter)?;
             assert_eq!(installed_mode(&target), Some(mode));
+            assert!(
+                fs::read_to_string(target.join("menyooStuff/menyooConfig.ini"))?
+                    .contains("language = zh-CN")
+            );
             if mode == 2 {
                 assert!(
                     target

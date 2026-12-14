@@ -45,6 +45,7 @@ export component AppWindow inherits Window {
     in-out property <int> proxy-index: 0;
     in-out property <bool> use-mirror: true;
     in-out property <bool> chaos-pack: false;
+    in-out property <bool> chinese-menu: true;
     in-out property <bool> busy: false;
     in-out property <bool> failed: false;
     in-out property <float> progress: 0;
@@ -58,6 +59,7 @@ export component AppWindow inherits Window {
     callback browse-exe();
     callback browse-zip();
     callback inspect-target();
+    callback set-chinese();
     callback check-release();
     callback start-action();
     callback open-target();
@@ -121,11 +123,15 @@ export component AppWindow inherits Window {
                         Button { text: "选择 EXE"; enabled: !root.busy; clicked => { root.browse-exe(); } }
                         Button { text: "检测"; enabled: !root.busy; clicked => { root.inspect-target(); } }
                     }
-                    Text { text: root.inspection; color: #647983; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: root.inspection; color: #647983; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                        if root.page != 2: Button { text: "菜单设为中文"; enabled: !root.busy; clicked => { root.set-chinese(); } }
+                    }
                 }
             }
             if root.page != 2: Rectangle {
-                height: root.page == 0 ? 232px : 154px;
+                height: root.page == 0 ? 256px : 178px;
                 background: #ffffff;
                 border-radius: 10px;
                 border-width: 1px;
@@ -150,6 +156,11 @@ export component AppWindow inherits Window {
                         text: "安装 Chaos & Fun Pack 可选扩展";
                         checked <=> root.chaos-pack;
                         enabled: !root.busy && root.mode-index != 1;
+                    }
+                    CheckBox {
+                        text: "将 Menyoo 菜单语言设为简体中文";
+                        checked <=> root.chinese-menu;
+                        enabled: !root.busy;
                     }
                     HorizontalLayout {
                         spacing: 8px;
