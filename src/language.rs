@@ -6,6 +6,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const OPEN_KEYS: &[&str] = &["", "F4", "F7", "Insert"];
+
+pub fn set_open_key(stuff_dir: &Path, key: &str) -> Result<Option<PathBuf>> {
+    let key = OPEN_KEYS
+        .iter()
+        .copied()
+        .find(|option| !option.is_empty() && option.eq_ignore_ascii_case(key))
+        .context("请选择 F4、F7 或 Insert 作为菜单打开按键")?;
+    let original = fs::read(stuff_dir.join("menyooConfig.ini"))
+        .context("无法读取 menyooConfig.ini，请先完成 Menyoo 安装")?;
+    let updated = setting_config(&original, b"settings", b"open_key", key.as_bytes())?;
+    if original == updated {
+        return Ok(None);
+    }
+    replace_with_backup(stuff_dir, &original, &updated, "before-open-key").map(Some)
+}
+
 pub fn set_chinese(stuff_dir: &Path) -> Result<Option<PathBuf>> {
     let language_path = stuff_dir.join("languages/zh-CN.json");
     let pack: serde_json::Value = serde_json::from_reader(
@@ -63,7 +80,7 @@ fn replace_with_backup(
     replacement
         .persist(&config_path)
         .map_err(|error| error.error)
-        .context("无法保存菜单语言，请退出游戏并检查配置文件的写入权限")?;
+        .context("无法保存菜单配置，请退出游戏并检查配置文件的写入权限")?;
     Ok(backup_path)
 }
 
@@ -89,26 +106,49 @@ pub fn decode_config(bytes: &[u8]) -> Result<String> {
 }
 
 pub fn current_language(stuff_dir: &Path) -> Result<String> {
+    Ok(config_value(stuff_dir, "ui", "language")?.unwrap_or_else(|| "默认语言".into()))
+}
+
+pub fn current_open_key(stuff_dir: &Path) -> Result<String> {
+    let Some(value) = config_value(stuff_dir, "settings", "open_key")? else {
+        return Ok("F7（默认）".into());
+    };
+    let key = value.trim_matches(['\'', '"']).to_uppercase();
+    let number = key
+        .strip_prefix("0X")
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .or_else(|| key.parse::<u32>().ok());
+    match number {
+        Some(number @ 112..=135) => Ok(format!("F{}", number - 111)),
+        Some(45) => Ok("Insert".into()),
+        _ if key == "INSERT" => Ok("Insert".into()),
+        _ => Ok(value),
+    }
+}
+
+fn config_value(stuff_dir: &Path, section: &str, name: &str) -> Result<Option<String>> {
     let text = decode_config(&fs::read(stuff_dir.join("menyooConfig.ini"))?)?;
-    let mut in_ui = false;
+    let mut in_section = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
-            in_ui = line
+            in_section = line
                 .split_once(']')
-                .is_some_and(|(section, _)| section[1..].trim().eq_ignore_ascii_case("ui"));
-        } else if in_ui
+                .is_some_and(|(header, _)| header[1..].trim().eq_ignore_ascii_case(section));
+        } else if in_section
             && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("language")
+            && key.trim().eq_ignore_ascii_case(name)
         {
-            return Ok(value
-                .split([';', '#'])
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned());
+            return Ok(Some(
+                value
+                    .split([';', '#'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+            ));
         }
     }
-    Ok("默认语言".to_owned())
+    Ok(None)
 }
 
 pub fn validate_backup(bytes: &[u8]) -> Result<()> {
@@ -132,6 +172,10 @@ pub fn restore_config(stuff_dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
 }
 
 fn chinese_config(original: &[u8]) -> Result<Vec<u8>> {
+    setting_config(original, b"ui", b"language", b"zh-CN")
+}
+
+fn setting_config(original: &[u8], section: &[u8], key: &[u8], value: &[u8]) -> Result<Vec<u8>> {
     let utf16_le = original.starts_with(&[0xff, 0xfe]);
     let utf16_be = original.starts_with(&[0xfe, 0xff]);
     if utf16_le || utf16_be {
@@ -147,7 +191,7 @@ fn chinese_config(original: &[u8]) -> Result<Vec<u8>> {
             })
             .collect();
         let text = String::from_utf16(&units).context("UTF-16 配置文件编码无效")?;
-        let updated = update_language_lines(text.as_bytes());
+        let updated = update_setting_lines(text.as_bytes(), section, key, value);
         let text = String::from_utf8(updated)?;
         let mut result = original[..2].to_vec();
         for unit in text.encode_utf16() {
@@ -167,7 +211,7 @@ fn chinese_config(original: &[u8]) -> Result<Vec<u8>> {
         original.split_at(0)
     };
     let mut result = bom.to_vec();
-    result.extend_from_slice(&update_language_lines(content));
+    result.extend_from_slice(&update_setting_lines(content, section, key, value));
     Ok(result)
 }
 
@@ -179,16 +223,22 @@ fn append_line(output: &mut Vec<u8>, line: &[u8], newline: &[u8]) {
     output.extend_from_slice(newline);
 }
 
-fn update_language_lines(original: &[u8]) -> Vec<u8> {
+fn update_setting_lines(
+    original: &[u8],
+    section: &[u8],
+    key: &[u8],
+    replacement: &[u8],
+) -> Vec<u8> {
+    let entry = [key, b" = ", replacement].concat();
     let newline: &[u8] = if original.windows(2).any(|pair| pair == b"\r\n") {
         b"\r\n"
     } else {
         b"\n"
     };
     let mut output = Vec::with_capacity(original.len() + 32);
-    let mut in_ui = false;
-    let mut found_ui = false;
-    let mut found_language = false;
+    let mut in_section = false;
+    let mut found_section = false;
+    let mut found_key = false;
     for line in original.split_inclusive(|byte| *byte == b'\n') {
         let content = line
             .strip_suffix(b"\r\n")
@@ -197,20 +247,17 @@ fn update_language_lines(original: &[u8]) -> Vec<u8> {
         let trimmed = content.trim_ascii();
         if trimmed.starts_with(b"[") {
             if let Some(end) = trimmed.iter().position(|byte| *byte == b']') {
-                if in_ui && !found_language {
-                    append_line(&mut output, b"language = zh-CN", newline);
+                if in_section && !found_key {
+                    append_line(&mut output, &entry, newline);
                 }
-                in_ui = trimmed[1..end].trim_ascii().eq_ignore_ascii_case(b"ui");
-                found_ui |= in_ui;
-                found_language = false;
+                in_section = trimmed[1..end].trim_ascii().eq_ignore_ascii_case(section);
+                found_section |= in_section;
+                found_key = false;
             }
         }
-        if in_ui {
+        if in_section {
             if let Some(equals) = content.iter().position(|byte| *byte == b'=') {
-                if content[..equals]
-                    .trim_ascii()
-                    .eq_ignore_ascii_case(b"language")
-                {
+                if content[..equals].trim_ascii().eq_ignore_ascii_case(key) {
                     let value = &content[equals + 1..];
                     let start = equals + 1 + value.len() - value.trim_ascii_start().len();
                     let rest = &content[start..];
@@ -220,23 +267,23 @@ fn update_language_lines(original: &[u8]) -> Vec<u8> {
                         .unwrap_or(rest.len());
                     let end = start + rest[..comment].trim_ascii_end().len();
                     output.extend_from_slice(&line[..start]);
-                    output.extend_from_slice(b"zh-CN");
+                    output.extend_from_slice(replacement);
                     if end == start && comment < rest.len() {
                         output.push(b' ');
                     }
                     output.extend_from_slice(&line[end..]);
-                    found_language = true;
+                    found_key = true;
                     continue;
                 }
             }
         }
         output.extend_from_slice(line);
     }
-    if !found_ui {
-        append_line(&mut output, b"[ui]", newline);
-        append_line(&mut output, b"language = zh-CN", newline);
-    } else if in_ui && !found_language {
-        append_line(&mut output, b"language = zh-CN", newline);
+    if !found_section {
+        append_line(&mut output, &[b"[", section, b"]"].concat(), newline);
+        append_line(&mut output, &entry, newline);
+    } else if in_section && !found_key {
+        append_line(&mut output, &entry, newline);
     }
     output
 }
@@ -244,6 +291,91 @@ fn update_language_lines(original: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_key_edit_preserves_other_settings_and_creates_reversible_backup() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("menyooConfig.ini");
+        let original = b"; \xd6\xd0\xce\xc4\r\n[Settings] ; keys\r\n Open_Key = 118  ; F7\r\nmouse_support=true\r\n[ui]\nlanguage=zh-CN\nopen_key=F9\n";
+        fs::write(&path, original)?;
+        let backup = set_open_key(directory.path(), "F4")?.context("缺少按键修改备份")?;
+        assert_eq!(fs::read(&backup)?, original);
+        let expected = b"; \xd6\xd0\xce\xc4\r\n[Settings] ; keys\r\n Open_Key = F4  ; F7\r\nmouse_support=true\r\n[ui]\nlanguage=zh-CN\nopen_key=F9\n";
+        assert_eq!(fs::read(&path)?, expected);
+        assert_eq!(current_open_key(directory.path())?, "F4");
+        assert!(set_open_key(directory.path(), "F4")?.is_none());
+        assert!(set_open_key(directory.path(), "bad\n[section]").is_err());
+        assert_eq!(fs::read(&path)?, expected);
+        restore_config(directory.path(), &fs::read(&backup)?)?;
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(current_open_key(directory.path())?, "F7");
+        Ok(())
+    }
+
+    #[test]
+    fn open_key_edit_supports_utf16_bom_and_missing_keys() -> Result<()> {
+        for little in [true, false] {
+            let directory = tempfile::tempdir()?;
+            let mut bytes = if little {
+                vec![0xff, 0xfe]
+            } else {
+                vec![0xfe, 0xff]
+            };
+            let text = "[settings]\r\nopen_key=118\r\n; 中文注释\r\n[ui]\r\nlanguage=zh-CN\r\n";
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            let path = directory.path().join("menyooConfig.ini");
+            fs::write(&path, &bytes)?;
+            set_open_key(directory.path(), "Insert")?;
+            let updated = fs::read(path)?;
+            assert_eq!(updated[..2], bytes[..2]);
+            assert_eq!(
+                decode_config(&updated)?,
+                text.replace("open_key=118", "open_key=Insert")
+            );
+            assert_eq!(current_open_key(directory.path())?, "Insert");
+        }
+        assert_eq!(
+            setting_config(b"", b"settings", b"open_key", b"F4")?,
+            b"[settings]\nopen_key = F4\n"
+        );
+        assert_eq!(
+            setting_config(
+                b"\xef\xbb\xbf[settings]\nopen_key=F7\nopen_key=118\n",
+                b"settings",
+                b"open_key",
+                b"F4"
+            )?,
+            b"\xef\xbb\xbf[settings]\nopen_key=F4\nopen_key=F4\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_named_and_numeric_open_keys() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        for (value, expected) in [
+            ("118", "F7"),
+            ("115", "F4"),
+            ("45", "Insert"),
+            ("0x76", "F7"),
+            ("F4", "F4"),
+            ("INSERT", "Insert"),
+            ("119", "F8"),
+        ] {
+            fs::write(
+                directory.path().join("menyooConfig.ini"),
+                format!("[settings]\nopen_key={value}\n"),
+            )?;
+            assert_eq!(current_open_key(directory.path())?, expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn edits_only_ui_language_and_preserves_formatting() -> Result<()> {

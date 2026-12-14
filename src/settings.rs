@@ -33,9 +33,11 @@ mod tests {
     fn defaults_and_preferences_round_trip() -> Result<()> {
         let options: Options = serde_json::from_str("{}")?;
         assert!(options.mirror && options.chinese);
+        assert!(options.open_key.is_empty());
         let options = Options {
             target: "D:\\中文路径".into(),
             proxy: 2,
+            open_key: "F4".into(),
             ..options
         };
         save(&options)?;

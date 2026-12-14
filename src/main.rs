@@ -62,6 +62,10 @@ fn read_options(ui: &AppWindow, page: i32) -> Options {
         mirror: ui.get_use_mirror(),
         chaos: ui.get_chaos_pack(),
         chinese: ui.get_chinese_menu(),
+        open_key: language::OPEN_KEYS
+            .get(ui.get_open_key_index() as usize)
+            .unwrap_or(&"")
+            .to_string(),
     }
 }
 
@@ -89,7 +93,9 @@ fn start_action(
     ui.set_progress(0.0);
     ui.set_status("正在准备".into());
     ui.set_detail(
-        if page == 3 {
+        if page == 5 {
+            "正在检查菜单按键配置。"
+        } else if page == 3 {
             "正在检查菜单配置与中文语言包。"
         } else {
             "正在检查目录与安装包。"
@@ -126,6 +132,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_use_mirror(options.mirror);
             ui.set_chaos_pack(options.chaos);
             ui.set_chinese_menu(options.chinese);
+            ui.set_open_key_index(
+                language::OPEN_KEYS
+                    .iter()
+                    .position(|key| key.eq_ignore_ascii_case(&options.open_key))
+                    .unwrap_or(0) as i32,
+            );
         }
         Err(error) => append_log(&ui, &format!("读取上次设置失败，已使用默认值。{error:#}")),
     }
@@ -267,6 +279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_status("正在检测目录".into());
         ui.set_runtime_recognized(false);
         ui.set_runtime_hint("正在识别 Vodka / LARP 运行目录…".into());
+        ui.set_current_open_key("尚未检测".into());
         ui.set_progress(0.0);
         let sender = inspect_sender.clone();
         std::thread::spawn(move || match engine::inspect(&path) {
@@ -340,6 +353,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &language_state,
                 read_options(&ui, 3),
             );
+        }
+    });
+
+    let weak = ui.as_weak();
+    let key_sender = sender.clone();
+    let key_state = state.clone();
+    ui.on_set_open_key(move || {
+        if let Some(ui) = weak.upgrade() {
+            start_action(&ui, key_sender.clone(), &key_state, read_options(&ui, 5));
         }
     });
 
@@ -447,6 +469,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_inspection(inspection.description.clone().into());
                         ui.set_runtime_hint(inspection.runtime_hint.clone().into());
                         ui.set_runtime_recognized(inspection.runtime_recognized);
+                        ui.set_current_open_key(inspection.open_key.into());
                         if let Some(mode) = inspection.mode {
                             ui.set_mode_index(mode);
                         }

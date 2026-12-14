@@ -46,6 +46,8 @@ export component AppWindow inherits Window {
     in-out property <bool> use-mirror: true;
     in-out property <bool> chaos-pack: false;
     in-out property <bool> chinese-menu: true;
+    in-out property <int> open-key-index: 0;
+    in-out property <string> current-open-key: "尚未检测";
     in-out property <bool> busy: false;
     in-out property <bool> failed: false;
     in-out property <bool> cancellable: false;
@@ -67,6 +69,7 @@ export component AppWindow inherits Window {
     callback browse-zip();
     callback inspect-target();
     callback set-chinese();
+    callback set-open-key();
     callback check-release();
     callback start-action();
     callback open-target();
@@ -123,7 +126,7 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle {
-                height: 270px;
+                height: root.page == 2 ? 270px : 360px;
                 background: #ffffff;
                 border-radius: 10px;
                 border-width: 1px;
@@ -142,6 +145,7 @@ export component AppWindow inherits Window {
                                 root.runtime-recognized = false;
                                 root.runtime-hint = "Vodka 选择 vodka.exe 所在目录，LARP 选择 bin\\larp.exe 所在目录。";
                                 root.inspection = "路径已修改，按回车或点击检测确认目录。";
+                                root.current-open-key = "尚未检测";
                             }
                             accepted => { root.inspect-target(); }
                         }
@@ -159,6 +163,23 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         Text { text: root.inspection; color: #647983; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                    }
+                    if root.page != 2: HorizontalLayout {
+                        spacing: 8px;
+                        SectionLabel { text: "菜单打开键"; }
+                        ComboBox {
+                            model: ["保留当前 / 官方默认", "F4", "F7", "Insert"];
+                            current-index <=> root.open-key-index;
+                            enabled: !root.busy;
+                        }
+                        Text { text: "当前 " + root.current-open-key; color: #647983; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button { text: "应用按键"; enabled: !root.busy && root.open-key-index != 0; clicked => { root.set-open-key(); } }
+                    }
+                    if root.page != 2: Text {
+                        text: "启动器占用 F7 时可选 F4 或 Insert。安装 / 更新时应用，也可单独点击应用按键，重启后生效。";
+                        color: #647983;
+                        font-size: 11px;
+                        wrap: word-wrap;
                     }
                     HorizontalLayout {
                         spacing: 8px;

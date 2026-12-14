@@ -123,6 +123,7 @@ pub struct Options {
     pub mirror: bool,
     pub chaos: bool,
     pub chinese: bool,
+    pub open_key: String,
 }
 
 impl Default for Options {
@@ -136,6 +137,7 @@ impl Default for Options {
             mirror: true,
             chaos: false,
             chinese: true,
+            open_key: String::new(),
         }
     }
 }
@@ -147,6 +149,7 @@ pub struct Inspection {
     pub mode: Option<i32>,
     pub runtime_hint: String,
     pub runtime_recognized: bool,
+    pub open_key: String,
 }
 
 #[derive(Deserialize)]
@@ -667,6 +670,8 @@ pub fn inspect(path: &str) -> Result<Inspection> {
     };
     let proxy = existing_proxy(&target)?.unwrap_or("未检测到");
     let running = crate::running::describe(&target);
+    let open_key = crate::language::current_open_key(&stuff)
+        .unwrap_or_else(|_| "默认 F7（安装后可修改）".into());
     let runtime = if is_dx12_directory(&target) {
         [("Vodka", "vodka.exe"), ("LARP", "larp.exe")]
             .into_iter()
@@ -693,11 +698,12 @@ pub fn inspect(path: &str) -> Result<Inspection> {
     Ok(Inspection {
         target,
         description: format!(
-            "{description}{conflict}\n加载方式 {proxy} · 菜单语言 {language} · 中文包 {pack}\n{running}"
+            "{description}{conflict}\n加载方式 {proxy} · 菜单语言 {language} · 中文包 {pack} · 打开键 {open_key}\n{running}"
         ),
         mode,
         runtime_hint,
         runtime_recognized: runtime.is_some(),
+        open_key,
     })
 }
 
@@ -1073,6 +1079,26 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
     }
     report.log(format!("实际操作目录：{}", target.display()));
     report.log(&inspection.description);
+    if options.page == 5 {
+        ensure!(
+            !options.open_key.is_empty(),
+            "请选择 F4、F7 或 Insert 后再应用按键"
+        );
+        ensure!(
+            crate::language::OPEN_KEYS.contains(&options.open_key.as_str()),
+            "菜单打开按键选项无效"
+        );
+        report.confirm(format!("修改菜单打开按键\n\n配置文件 {}\n当前按键 {}\n新按键 {}\n\n将先保存 before-open-key 备份，再修改 [settings] open_key。\n\n{}\n退出游戏和启动器后修改，下次启动生效。", target.join("menyooStuff/menyooConfig.ini").display(), inspection.open_key, options.open_key, crate::running::describe(target)))?;
+        configure_open_key(target, &options.open_key, report)?;
+        if let Ok(inspection) = inspect(&target.to_string_lossy()) {
+            let _ = report.sender.send(Event::Inspected(inspection));
+        }
+        report.progress(1.0, "菜单按键设置完成", "下次启动运行程序后生效");
+        return Ok(format!(
+            "菜单打开按键已设为 {}，下次启动运行程序后生效。",
+            options.open_key
+        ));
+    }
     if options.page == 3 {
         report.confirm(format!("将菜单设为简体中文\n\n运行目录 {}\n配置文件 menyooStuff\\menyooConfig.ini\n将先保存 before-chinese 备份，再写入 [ui] language = zh-CN。\n\n{}\n\n游戏退出时可能回写配置，语言于下次启动生效。", target.display(), crate::running::describe(target)))?;
         report.progress(0.5, "正在设置简体中文", "检查语言包并备份菜单配置");
@@ -1222,6 +1248,14 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
     if options.page == 2 {
         preview.push_str("将由官方脚本备份用户数据，移除 Menyoo 组件并恢复共存 DLL。\n");
     } else {
+        preview.push_str(&format!(
+            "菜单打开按键 {}\n",
+            if options.open_key.is_empty() {
+                "保留当前配置，新安装使用官方默认 F7"
+            } else {
+                &options.open_key
+            }
+        ));
         preview.push_str(if options.chaos && mode != 1 {
             "Chaos 扩展 已选择\n"
         } else {
@@ -1284,6 +1318,9 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
             if options.chinese {
                 configure_chinese(target, report)?;
             }
+            if !options.open_key.is_empty() {
+                configure_open_key(target, &options.open_key, report)?;
+            }
         }
         Ok(())
     })();
@@ -1314,13 +1351,15 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
         )
     } else {
         format!(
-            "{}完成 {}。重新启动后使用菜单快捷键打开（默认 F7）。\n{}",
+            "{}完成 {}。重新启动后使用 {} 打开菜单。\n{}",
             if options.page == 1 {
                 "更新 / 修复"
             } else {
                 "安装"
             },
             version,
+            crate::language::current_open_key(&target.join("menyooStuff"))
+                .unwrap_or_else(|_| "配置中的菜单按键".into()),
             target.display()
         )
     };
@@ -1342,6 +1381,17 @@ fn configure_chinese(target: &Path, report: &Reporter) -> Result<()> {
     Ok(())
 }
 
+fn configure_open_key(target: &Path, key: &str, report: &Reporter) -> Result<()> {
+    let stuff = target.join("menyooStuff");
+    reject_reparse(&stuff)?;
+    reject_reparse(&stuff.join("menyooConfig.ini"))?;
+    if let Some(backup) = crate::language::set_open_key(&stuff, key)? {
+        report.log(format!("原菜单配置已备份 {}", backup.display()));
+    }
+    report.log(format!("菜单打开按键已确认 [settings] open_key = {key}"));
+    Ok(())
+}
+
 pub fn show_license() -> Result<()> {
     let directory = app_data()?.join("licenses");
     fs::create_dir_all(&directory)?;
@@ -1356,6 +1406,41 @@ pub fn show_license() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_key_action_works_without_package_or_language_pack() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let stuff = directory.path().join("menyooStuff");
+        fs::create_dir(&stuff)?;
+        let original = b"[settings]\nopen_key=118\n[ui]\nlanguage=zh-CN\n";
+        fs::write(stuff.join("menyooConfig.ini"), original)?;
+        let (sender, _) = mpsc::channel();
+        let reporter = Reporter::new(sender)?;
+        let options = Options {
+            page: 5,
+            target: directory.path().display().to_string(),
+            zip: "missing.zip".into(),
+            open_key: "F4".into(),
+            ..Options::default()
+        };
+        let message = execute(options.clone(), &reporter)?;
+        assert!(message.contains("F4"));
+        assert_eq!(crate::language::current_open_key(&stuff)?, "F4");
+        assert_eq!(crate::language::current_language(&stuff)?, "zh-CN");
+        execute(options, &reporter)?;
+        let backups: Vec<_> = fs::read_dir(&stuff)?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("before-open-key")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(backups[0].path())?, original);
+        Ok(())
+    }
 
     #[test]
     fn identifies_vodka_and_resolves_larp_bin_with_stuff_hint() -> Result<()> {
@@ -1582,6 +1667,7 @@ mod tests {
             mirror: true,
             chaos: false,
             chinese: true,
+            open_key: String::new(),
         };
         execute(options.clone(), &reporter)?;
         execute(options, &reporter)?;
@@ -1626,6 +1712,7 @@ mod tests {
             mirror: true,
             chaos: false,
             chinese: false,
+            open_key: String::new(),
         };
         execute(options.clone(), &reporter)?;
         assert!(is_menyoo(&target.join("version.dll"))?);
@@ -1685,9 +1772,27 @@ mod tests {
                 mirror: true,
                 chaos: mode == 2,
                 chinese: true,
+                open_key: "Insert".into(),
             };
             execute(options.clone(), &reporter)?;
             assert_eq!(installed_mode(&target), Some(mode));
+            assert_eq!(
+                crate::language::current_open_key(&target.join("menyooStuff"))?,
+                "Insert"
+            );
+            let message = execute(
+                Options {
+                    page: 1,
+                    open_key: "F4".into(),
+                    ..options.clone()
+                },
+                &reporter,
+            )?;
+            assert!(message.contains("F4"));
+            assert_eq!(
+                crate::language::current_open_key(&target.join("menyooStuff"))?,
+                "F4"
+            );
             assert!(
                 fs::read_to_string(target.join("menyooStuff/menyooConfig.ini"))?
                     .contains("language = zh-CN")
