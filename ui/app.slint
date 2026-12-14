@@ -57,6 +57,8 @@ export component AppWindow inherits Window {
     in-out property <string> status: "选择运行目录，开始安装";
     in-out property <string> detail: "支持官方在线下载和本地 ZIP 安装包。";
     in-out property <string> inspection: "请选择包含 DX12 运行程序的目录，也可以直接选择 EXE。";
+    in-out property <string> runtime-hint: "Vodka 选择 vodka.exe 所在目录，LARP 选择 bin\\larp.exe 所在目录。";
+    in-out property <bool> runtime-recognized: false;
     in-out property <string> log-text: "准备就绪。\n";
     in-out property <string> version-label: "尚未检查";
     in-out property <string> download-label: "下载源 · gh-proxy.com";
@@ -121,7 +123,7 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle {
-                height: 196px;
+                height: 270px;
                 background: #ffffff;
                 border-radius: 10px;
                 border-width: 1px;
@@ -132,10 +134,27 @@ export component AppWindow inherits Window {
                     SectionLabel { text: "运行程序目录"; }
                     HorizontalLayout {
                         spacing: 8px;
-                        LineEdit { text <=> root.target-path; enabled: !root.busy; placeholder-text: "例如 D:\\Games\\MyRunner\\bin"; }
+                        LineEdit {
+                            text <=> root.target-path;
+                            enabled: !root.busy;
+                            placeholder-text: "例如 D:\\vodka 或 D:\\larp\\bin";
+                            edited => {
+                                root.runtime-recognized = false;
+                                root.runtime-hint = "Vodka 选择 vodka.exe 所在目录，LARP 选择 bin\\larp.exe 所在目录。";
+                                root.inspection = "路径已修改，按回车或点击检测确认目录。";
+                            }
+                            accepted => { root.inspect-target(); }
+                        }
                         Button { text: "浏览目录"; enabled: !root.busy; clicked => { root.browse-folder(); } }
                         Button { text: "选择 EXE"; enabled: !root.busy; clicked => { root.browse-exe(); } }
                         Button { text: "检测"; enabled: !root.busy; clicked => { root.inspect-target(); } }
+                    }
+                    Text {
+                        text: root.runtime-hint;
+                        color: root.runtime-recognized ? #16734d : #647983;
+                        font-size: 12px;
+                        font-weight: root.runtime-recognized ? 600 : 400;
+                        wrap: word-wrap;
                     }
                     HorizontalLayout {
                         spacing: 8px;

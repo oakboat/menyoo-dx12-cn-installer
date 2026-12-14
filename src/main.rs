@@ -265,6 +265,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         inspect_state.borrow_mut().previous = None;
         ui.set_failed(false);
         ui.set_status("正在检测目录".into());
+        ui.set_runtime_recognized(false);
+        ui.set_runtime_hint("正在识别 Vodka / LARP 运行目录…".into());
         ui.set_progress(0.0);
         let sender = inspect_sender.clone();
         std::thread::spawn(move || match engine::inspect(&path) {
@@ -443,10 +445,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Event::Inspected(inspection) => {
                         ui.set_target_path(inspection.target.display().to_string().into());
                         ui.set_inspection(inspection.description.clone().into());
+                        ui.set_runtime_hint(inspection.runtime_hint.clone().into());
+                        ui.set_runtime_recognized(inspection.runtime_recognized);
                         if let Some(mode) = inspection.mode {
                             ui.set_mode_index(mode);
                         }
                         append_log(&ui, &inspection.description);
+                        append_log(&ui, &inspection.runtime_hint);
                     }
                     Event::Release(version) => {
                         ui.set_version_label(format!("最新版本 {version}").into())
@@ -479,6 +484,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 append_log(&ui, &message);
                             }
                             Err(message) => {
+                                if ui.get_runtime_hint() == "正在识别 Vodka / LARP 运行目录…" {
+                                    ui.set_runtime_hint("请选择 vodka.exe 或 bin\\larp.exe 所在目录，也可以通过选择 EXE 定位。".into());
+                                }
                                 ui.set_can_retry(state.borrow().previous.is_some());
                                 show_error(&ui, message);
                             }

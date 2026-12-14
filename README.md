@@ -22,6 +22,8 @@
 
 选择实际运行程序的 EXE 或其目录，目录检测会检查附近 `bin`、`bins` 等位置。如果有多个候选，通过“选择 EXE”指定。首次安装默认单机模式，可自行切换。
 
+Vodka 选择 `vodka.exe` 所在目录，例如 `D:\vodka`。LARP 选择 `bin\larp.exe` 所在目录，例如 `D:\larp\bin`。识别成功后显示绿色“目录正确”提示及对应的 `menyooStuff` 数据目录。选择上一级目录并成功定位到运行程序时，会显示自动定位说明。手动修改路径后，按回车或点击“检测”重新确认。
+
 日志和下载缓存位于 `%LOCALAPPDATA%/MenyooDX12CnInstaller/`。卸载成功及失败恢复时保留的完整文件副本在其中的 `backups` 下，`files.json` 记录原始路径。完整副本还包含自定义插件、字体及语言文件。
 
 设置保存于同目录的 `settings.json`。菜单语言修改及恢复前的配置备份保存在目标 `menyooStuff` 目录，文件名含 `before-chinese` 或 `before-restore`。游戏运行时可能在退出时重新保存配置，建议退出游戏和启动器后修改，随后重新启动生效。

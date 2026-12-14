@@ -145,6 +145,8 @@ pub struct Inspection {
     pub target: PathBuf,
     pub description: String,
     pub mode: Option<i32>,
+    pub runtime_hint: String,
+    pub runtime_recognized: bool,
 }
 
 #[derive(Deserialize)]
@@ -665,12 +667,37 @@ pub fn inspect(path: &str) -> Result<Inspection> {
     };
     let proxy = existing_proxy(&target)?.unwrap_or("未检测到");
     let running = crate::running::describe(&target);
+    let runtime = if is_dx12_directory(&target) {
+        [("Vodka", "vodka.exe"), ("LARP", "larp.exe")]
+            .into_iter()
+            .find(|(_, executable)| target.join(executable).is_file())
+    } else {
+        None
+    };
+    let runtime_hint = match runtime {
+        Some((name, executable)) => {
+            let mut hint = format!(
+                "目录正确 · {name}（{executable}）\nMenyoo 数据目录 {}",
+                stuff.display()
+            );
+            if target != original {
+                hint.push_str(&format!(
+                    "\n已从所选目录 {} 自动定位到运行程序目录。",
+                    original.display()
+                ));
+            }
+            hint
+        }
+        None => format!("Menyoo 数据目录 {}", stuff.display()),
+    };
     Ok(Inspection {
         target,
         description: format!(
             "{description}{conflict}\n加载方式 {proxy} · 菜单语言 {language} · 中文包 {pack}\n{running}"
         ),
         mode,
+        runtime_hint,
+        runtime_recognized: runtime.is_some(),
     })
 }
 
@@ -1329,6 +1356,63 @@ pub fn show_license() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifies_vodka_and_resolves_larp_bin_with_stuff_hint() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let vodka = directory.path().join("Vodka 中文目录");
+        let larp = directory.path().join("LARP 中文目录");
+        let larp_bin = larp.join("bin");
+        for (target, executable, name) in [
+            (&vodka, "vodka.exe", "Vodka"),
+            (&larp_bin, "larp.exe", "LARP"),
+        ] {
+            fs::create_dir_all(target.join("D3D12"))?;
+            fs::write(target.join(executable), b"MZ test runner")?;
+            fs::write(target.join("D3D12/D3D12Core.dll"), b"test DX12 marker")?;
+            let inspection = inspect(&target.display().to_string())?;
+            assert!(inspection.runtime_recognized);
+            assert!(
+                inspection
+                    .runtime_hint
+                    .contains(&format!("目录正确 · {name}"))
+            );
+            assert!(inspection.runtime_hint.contains(executable));
+            assert!(
+                inspection
+                    .runtime_hint
+                    .contains(&target.join("menyooStuff").display().to_string())
+            );
+            assert_eq!(inspection.target, *target);
+        }
+        let inspection = inspect(&larp.display().to_string())?;
+        assert_eq!(inspection.target, larp_bin);
+        assert!(inspection.runtime_recognized);
+        assert!(inspection.runtime_hint.contains("自动定位"));
+        assert!(
+            inspection
+                .runtime_hint
+                .contains(&larp.display().to_string())
+        );
+        assert!(!larp.join("menyooStuff").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_confirmation_requires_runner_and_dx12_features() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join("vodka-launcher.exe"), b"MZ launcher")?;
+        fs::create_dir(directory.path().join("D3D12"))?;
+        fs::write(
+            directory.path().join("D3D12/D3D12Core.dll"),
+            b"test DX12 marker",
+        )?;
+        assert!(!inspect(&directory.path().display().to_string())?.runtime_recognized);
+        fs::remove_file(directory.path().join("D3D12/D3D12Core.dll"))?;
+        fs::write(directory.path().join("vodka.exe"), b"MZ test runner")?;
+        assert!(!inspect(&directory.path().display().to_string())?.runtime_recognized);
+        Ok(())
+    }
 
     #[test]
     fn stalled_network_future_can_be_cancelled() -> Result<()> {
