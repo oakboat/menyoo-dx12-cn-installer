@@ -1,0 +1,204 @@
+import { Button, CheckBox, ComboBox, LineEdit, ProgressIndicator, ScrollView, TextEdit } from "std-widgets.slint";
+
+component SectionLabel inherits Text {
+    color: #354853;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> available: true;
+    callback clicked();
+    height: 46px;
+    border-radius: 7px;
+    background: selected ? #23423f : touch.has-hover ? #1b303c : transparent;
+    Text {
+        x: 16px;
+        text: root.label;
+        color: root.selected ? #8fe1c6 : #c1cdd4;
+        font-size: 15px;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Menyoo DX12 中文安装器";
+    preferred-width: 1040px;
+    preferred-height: 840px;
+    min-width: 960px;
+    min-height: 800px;
+    background: #f2f5f5;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 14px;
+
+    in-out property <int> page: 0;
+    in-out property <string> target-path;
+    in-out property <string> zip-path;
+    in-out property <int> mode-index: 0;
+    in-out property <int> proxy-index: 0;
+    in-out property <bool> use-mirror: true;
+    in-out property <bool> chaos-pack: false;
+    in-out property <bool> busy: false;
+    in-out property <bool> failed: false;
+    in-out property <float> progress: 0;
+    in-out property <string> status: "选择运行目录，开始安装";
+    in-out property <string> detail: "支持官方在线下载和本地 ZIP 安装包。";
+    in-out property <string> inspection: "请选择包含 DX12 运行程序的目录，也可以直接选择 EXE。";
+    in-out property <string> log-text: "准备就绪。\n";
+    in-out property <string> version-label: "尚未检查";
+    in-out property <string> download-label: "下载源 · gh-proxy.com";
+    callback browse-folder();
+    callback browse-exe();
+    callback browse-zip();
+    callback inspect-target();
+    callback check-release();
+    callback start-action();
+    callback open-target();
+    callback open-license();
+    callback save-log();
+
+    HorizontalLayout {
+        spacing: 0px;
+        padding: 0px;
+        Rectangle {
+            width: 208px;
+            background: #12242f;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 10px;
+                Text { text: "MENYOO"; color: #f3faf8; font-size: 27px; font-weight: 800; height: 38px; }
+                Text { text: "DX12 中文安装器"; color: #92a9b5; font-size: 12px; height: 24px; }
+                Rectangle { height: 30px; background: transparent; }
+                NavItem { label: "安装 / 切换模式"; selected: root.page == 0; available: !root.busy; clicked => { root.page = 0; } }
+                NavItem { label: "更新 / 修复"; selected: root.page == 1; available: !root.busy; clicked => { root.page = 1; } }
+                NavItem { label: "卸载"; selected: root.page == 2; available: !root.busy; clicked => { root.page = 2; } }
+                Rectangle { vertical-stretch: 1; background: transparent; }
+                Text { text: "WINDOWS  x64"; color: #829ba8; font-size: 11px; height: 22px; }
+                Text { text: "Rust + Slint  /  v0.1.0"; color: #829ba8; font-size: 11px; height: 22px; }
+                Button { text: "项目与许可"; clicked => { root.open-license(); } }
+            }
+        }
+        VerticalLayout {
+            padding: 28px;
+            spacing: 15px;
+            HorizontalLayout {
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: root.page == 0 ? "安装 Menyoo DX12" : root.page == 1 ? "更新与修复" : "卸载 Menyoo DX12";
+                        color: #152f3c;
+                        font-size: 27px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.page == 2 ? "卸载前，官方脚本会备份配置与用户数据。" : root.page == 1 ? "沿用已安装的模式与加载方式，保留配置及自定义内容。" : "选择模式和加载方式，将 Menyoo 安装到运行程序旁。";
+                        color: #667c86;
+                        font-size: 13px;
+                    }
+                }
+            }
+            Rectangle {
+                height: 143px;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dce5e6;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    SectionLabel { text: "运行程序目录"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { text <=> root.target-path; enabled: !root.busy; placeholder-text: "例如 D:\\Games\\MyRunner\\bin"; }
+                        Button { text: "浏览目录"; enabled: !root.busy; clicked => { root.browse-folder(); } }
+                        Button { text: "选择 EXE"; enabled: !root.busy; clicked => { root.browse-exe(); } }
+                        Button { text: "检测"; enabled: !root.busy; clicked => { root.inspect-target(); } }
+                    }
+                    Text { text: root.inspection; color: #647983; font-size: 12px; wrap: word-wrap; vertical-stretch: 1; }
+                }
+            }
+            if root.page != 2: Rectangle {
+                height: root.page == 0 ? 232px : 154px;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dce5e6;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    if root.page == 0: HorizontalLayout {
+                        spacing: 16px;
+                        VerticalLayout {
+                            spacing: 7px;
+                            SectionLabel { text: "安装模式"; }
+                            ComboBox { model: ["单机修改器", "在线合作", "完整安装（单机 + 合作）"]; current-index <=> root.mode-index; enabled: !root.busy; }
+                        }
+                        VerticalLayout {
+                            spacing: 7px;
+                            SectionLabel { text: "加载方式"; }
+                            ComboBox { model: ["自动选择（推荐）", "dxgi.dll", "version.dll（共存）", "mods 文件夹（需要加载器）"]; current-index <=> root.proxy-index; enabled: !root.busy; }
+                        }
+                    }
+                    if root.page == 0: CheckBox {
+                        text: "安装 Chaos & Fun Pack 可选扩展";
+                        checked <=> root.chaos-pack;
+                        enabled: !root.busy && root.mode-index != 1;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionLabel { text: "安装包"; width: 48px; }
+                        LineEdit { text <=> root.zip-path; placeholder-text: "留空则下载最新官方版本"; enabled: !root.busy; }
+                        Button { text: "选择 ZIP"; enabled: !root.busy; clicked => { root.browse-zip(); } }
+                        Button { text: "在线"; enabled: !root.busy; clicked => { root.zip-path = ""; } }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        CheckBox { text: "使用 gh-proxy.com 加速"; checked <=> root.use-mirror; enabled: !root.busy; }
+                        Text { text: root.version-label; color: #647983; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                        Button { text: "检查版本"; enabled: !root.busy; clicked => { root.check-release(); } }
+                    }
+                    Text { text: root.zip-path == "" ? root.download-label : "本地 ZIP · 校验文件结构，使用内置官方安装脚本"; color: #7b8c94; font-size: 11px; }
+                }
+            }
+            Rectangle {
+                background: #e8f1ee;
+                border-radius: 10px;
+                min-height: 98px;
+                max-height: 110px;
+                VerticalLayout {
+                    padding: 15px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        Text { text: root.status; color: root.failed ? #b53c38 : #205b50; font-size: 14px; font-weight: 600; horizontal-stretch: 1; }
+                        Text { text: round(root.progress * 100) + "%"; color: #497266; font-size: 12px; }
+                    }
+                    ProgressIndicator { progress: root.progress; }
+                    Text { text: root.detail; color: #56796e; font-size: 11px; wrap: word-wrap; }
+                }
+            }
+            HorizontalLayout {
+                SectionLabel { text: "运行日志"; horizontal-stretch: 1; }
+                Button { text: "保存日志"; clicked => { root.save-log(); } }
+            }
+            TextEdit { text <=> root.log-text; read-only: true; min-height: 85px; vertical-stretch: 1; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: root.page == 2 ? "请先退出游戏和启动器，再执行卸载。" : "核心组件按上游许可供个人非商业使用。"; color: #71858c; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                Button { text: "打开目录"; enabled: !root.busy && root.target-path != ""; clicked => { root.open-target(); } }
+                Button {
+                    text: root.busy ? "正在处理…" : root.page == 0 ? "开始安装" : root.page == 1 ? "更新 / 修复" : "备份并卸载";
+                    primary: true;
+                    enabled: !root.busy;
+                    clicked => { root.start-action(); }
+                }
+            }
+        }
+    }
+}
