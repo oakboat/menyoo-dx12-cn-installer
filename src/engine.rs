@@ -1371,6 +1371,7 @@ mod tests {
             fs::write(target.join(executable), b"MZ test runner")?;
             fs::write(target.join("D3D12/D3D12Core.dll"), b"test DX12 marker")?;
             let inspection = inspect(&target.display().to_string())?;
+            let expected = normalize_directory(&target.display().to_string())?;
             assert!(inspection.runtime_recognized);
             assert!(
                 inspection
@@ -1381,18 +1382,20 @@ mod tests {
             assert!(
                 inspection
                     .runtime_hint
-                    .contains(&target.join("menyooStuff").display().to_string())
+                    .contains(&expected.join("menyooStuff").display().to_string())
             );
-            assert_eq!(inspection.target, *target);
+            assert_eq!(inspection.target, expected);
         }
         let inspection = inspect(&larp.display().to_string())?;
-        assert_eq!(inspection.target, larp_bin);
+        let expected_bin = normalize_directory(&larp_bin.display().to_string())?;
+        let expected_root = normalize_directory(&larp.display().to_string())?;
+        assert_eq!(inspection.target, expected_bin);
         assert!(inspection.runtime_recognized);
         assert!(inspection.runtime_hint.contains("自动定位"));
         assert!(
             inspection
                 .runtime_hint
-                .contains(&larp.display().to_string())
+                .contains(&expected_root.display().to_string())
         );
         assert!(!larp.join("menyooStuff").exists());
         Ok(())
