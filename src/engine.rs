@@ -18,7 +18,6 @@ use std::{
 };
 
 const REPO: &str = "https://api.github.com/repos/joeplenty/menyoo-dx12/releases/latest";
-const MIRROR: &str = "https://gh-proxy.com/";
 const OFFICIAL_SCRIPT: &[u8] = include_bytes!("../vendor/install.ps1");
 const OFFICIAL_LICENSE: &[u8] = include_bytes!("../vendor/LICENSE-Menyoo.txt");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -83,7 +82,10 @@ impl Reporter {
         Ok(())
     }
 
-    async fn network<T>(&self, future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    pub(crate) async fn network<T>(
+        &self,
+        future: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
         let mut future = std::pin::pin!(future);
         loop {
             self.control.check()?;
@@ -199,7 +201,9 @@ fn client(timeout: Duration) -> Result<Client> {
         .build()?)
 }
 
+#[cfg(test)]
 pub fn source_url(url: &str, mirror: bool) -> String {
+    const MIRROR: &str = "https://gh-proxy.com/";
     if mirror {
         format!("{MIRROR}{url}")
     } else {
@@ -216,8 +220,10 @@ pub fn latest_release(mirror: bool, report: &Reporter) -> Result<Release> {
 
 async fn latest_release_async(mirror: bool, report: &Reporter) -> Result<Release> {
     let client = client(Duration::from_secs(45))?;
-    for use_mirror in [mirror, !mirror] {
-        let url = source_url(REPO, use_mirror);
+    report.progress(0.02, "正在获取加速节点", "下载公开节点列表并检查缓存");
+    let nodes = crate::proxy::load_nodes(report).await;
+    let urls = crate::proxy::ordered_urls(REPO, mirror, &nodes);
+    for url in urls.into_iter().take(12) {
         report.log(format!("检查官方版本：{url}"));
         let result = report
             .network(async {
@@ -236,7 +242,7 @@ async fn latest_release_async(mirror: bool, report: &Reporter) -> Result<Release
                 ensure!(!release.tag_name.is_empty(), "版本信息为空");
                 return Ok(release);
             }
-            Err(error) => report.log(format!("版本源连接失败，尝试另一下载源：{error}")),
+            Err(error) => report.log(format!("版本源连接失败，尝试下一加速节点：{error}")),
         }
     }
     bail!("无法获取官方版本。可切换下载源后重试，或选择本地官方 ZIP。")
@@ -317,11 +323,13 @@ async fn download_release_async(
         return Ok(destination);
     }
     let client = client(Duration::from_secs(900))?;
+    report.progress(0.05, "正在获取加速节点", "准备下载节点并选择可用源");
+    let nodes = crate::proxy::load_nodes(report).await;
+    let urls = crate::proxy::ordered_urls(&asset.browser_download_url, mirror, &nodes);
     let mut last_error = None;
-    for (attempt, use_mirror) in [mirror, !mirror, mirror, !mirror].into_iter().enumerate() {
+    for (attempt, url) in urls.into_iter().take(8).enumerate() {
         report.control.check()?;
-        let url = source_url(&asset.browser_download_url, use_mirror);
-        report.log(format!("下载尝试 {} / 4，地址 {url}", attempt + 1));
+        report.log(format!("下载尝试 {}，地址 {url}", attempt + 1));
         let mut partial = tempfile::NamedTempFile::new_in(&cache)?;
         let result = report
             .network(async {
@@ -379,7 +387,7 @@ async fn download_release_async(
                     return Err(error.context("保存下载缓存失败"));
                 }
                 last_error = Some(error);
-                if attempt < 3 {
+                if attempt < 7 {
                     report
                         .network(async {
                             tokio::time::sleep(Duration::from_secs(2)).await;

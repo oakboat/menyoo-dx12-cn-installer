@@ -59,7 +59,7 @@ pub fn explain(message: &str) -> (&'static str, &'static str) {
     {
         return (
             "网络连接失败",
-            "切换 gh-proxy.com 加速或官方直连后重试，也可以导入本地官方 ZIP。",
+            "切换公开加速节点或官方直连后重试，也可以导入本地官方 ZIP。",
         );
     }
     if lower.contains("语言包") {

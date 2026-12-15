@@ -230,7 +230,7 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 12px;
-                        CheckBox { text: "使用 gh-proxy.com 加速"; checked <=> root.use-mirror; enabled: !root.busy; }
+                        CheckBox { text: "优先使用公开加速节点"; checked <=> root.use-mirror; enabled: !root.busy; }
                         Text { text: root.version-label; color: #647983; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
                         Button { text: "检查版本"; enabled: !root.busy; clicked => { root.check-release(); } }
                     }

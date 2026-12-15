@@ -4,6 +4,7 @@ mod control;
 mod diagnostics;
 mod engine;
 mod language;
+mod proxy;
 mod running;
 mod settings;
 
@@ -450,9 +451,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             ui.set_download_label(
                 if ui.get_use_mirror() {
-                    "下载源 · gh-proxy.com（连接失败自动尝试官方直连）"
+                    "下载源 · 公开节点列表（失败自动切换并回退官方直连）"
                 } else {
-                    "下载源 · GitHub 官方直连（连接失败自动尝试加速）"
+                    "下载源 · GitHub 官方直连（失败自动切换公开节点）"
                 }
                 .into(),
             );
