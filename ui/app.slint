@@ -48,6 +48,8 @@ export component AppWindow inherits Window {
     in-out property <bool> chinese-menu: true;
     in-out property <int> open-key-index: 0;
     in-out property <string> current-open-key: "尚未检测";
+    in-out property <int> node-index: 0;
+    in-out property <[string]> node-options: ["自动选择加速节点"];
     in-out property <bool> busy: false;
     in-out property <bool> failed: false;
     in-out property <bool> cancellable: false;
@@ -126,7 +128,7 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle {
-                height: root.page == 2 ? 270px : 360px;
+                height: root.page == 2 ? 270px : 406px;
                 background: #ffffff;
                 border-radius: 10px;
                 border-width: 1px;
@@ -180,6 +182,22 @@ export component AppWindow inherits Window {
                         color: #647983;
                         font-size: 11px;
                         wrap: word-wrap;
+                    }
+                    if root.page != 2: HorizontalLayout {
+                        spacing: 8px;
+                        SectionLabel { text: "加速节点"; }
+                        ComboBox {
+                            model: root.node-options;
+                            current-index <=> root.node-index;
+                            enabled: !root.busy;
+                        }
+                        Text {
+                            text: root.node-index == 0 ? "自动选择" : "手动指定，失败后自动切换其他节点";
+                            color: #647983;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
                     }
                     HorizontalLayout {
                         spacing: 8px;

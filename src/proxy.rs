@@ -1,163 +1,140 @@
-use crate::engine::{Reporter, app_data};
-use anyhow::{Result, bail};
-use reqwest::Client;
-use std::{
-    fs,
-    time::{Duration, SystemTime},
-};
-
-const NODE_LIST_URLS: &[&str] = &[
-    "https://raw.githubusercontent.com/hubporg/ghproxy-next/main/components/nodes.ts",
-    "https://gh-proxy.com/https://raw.githubusercontent.com/hubporg/ghproxy-next/main/components/nodes.ts",
+/// Public nodes downloaded from hubporg/ghproxy-next and compiled into the installer.
+/// An empty selection means automatic selection in this order.
+pub const EMBEDDED_NODES: &[&str] = &[
+    "gh.dpik.top",
+    "github.tbap.top",
+    "ghfile.geekertao.top",
+    "ghproxy.net",
+    "gh-proxy.com",
+    "cdn.gh-proxy.com",
+    "github.dpik.top",
+    "j.1lin.dpdns.org",
+    "github.starrlzy.cn",
+    "github-proxy.memory-echoes.cn",
+    "git.yylx.win",
+    "ghm.078465.xyz",
+    "gh.927223.xyz",
+    "ghf.xn--eqrr82bzpe.top",
+    "gh.felicity.ac.cn",
+    "gh.bugdey.us.kg",
+    "cdn.akaere.online",
+    "jiashu.1win.eu.org",
+    "tvv.tw",
+    "j.1win.ggff.net",
+    "gitproxy.127731.xyz",
+    "gh.inkchills.cn",
+    "gh.catmak.name",
+    "down.mxw.xx.kg",
+    "down.mxw.qzz.io",
+    "github.mxw.qzz.io",
+    "gh.acmsz.top",
+    "gh.jjj.gv.uy",
+    "slink.ltd",
+    "github.tmby.shop",
+    "ghpr.cc",
+    "gh.tryxd.cn",
+    "gitproxy.click",
+    "github.chenc.dev",
+    "gh.ddlc.top",
+    "gitproxy.mrhjx.cn",
+    "gh.sixyin.com",
+    "gh.monlor.com",
+    "ghpxy.hwinzniej.top",
+    "git.669966.xyz",
+    "ghfast.top",
+    "gh.jasonzeng.dev",
+    "github.geekery.cn",
+    "gp.zkitefly.eu.org",
+    "fastgit.cc",
+    "ghproxy.1888866.xyz",
+    "ghp.arslantu.xyz",
+    "github.ednovas.xyz",
+    "ghproxy.cxkpro.top",
+    "github.xxlab.tech",
+    "gh.idayer.com",
+    "free.cn.eu.org",
+    "gh.chjina.com",
+    "ghp.keleyaa.com",
+    "proxy.yaoyaoling.net",
+    "ghproxy.monkeyray.net",
+    "gh.noki.icu",
+    "g.blfrp.cn",
+    "githubdog.com",
+    "gh.meali.top",
+    "777.z321.cc.cd",
+    "gg.z321.cc.cd",
+    "g.z321.cc.cd",
+    "js.jiangss.shop",
+    "gap.andyjin.website",
+    "gh.my-website.ccwu.cc",
+    "github.ikgy.top",
+    "gh.07150721.xyz",
+    "cfgh.ikgy.top",
+    "xsadwsd.kdns.fr",
+    "gh.ruan.dpdns.org",
+    "ghproxy.felicity.land",
+    "github.nswrz.cn",
+    "gh.zhai.edu.pl",
+    "gh.qfmc0721.cc.cd",
+    "github-cf.947563.xyz",
+    "github.gohj99.site",
+    "githubproxy.gohj99.site",
+    "ghproxy.icu",
+    "ghgo.de5.net",
+    "gh.beimengvv.xyz",
+    "eogh.719831.xyz",
+    "mousegithubproxy.cc.cd",
+    "pull.525301.xyz",
+    "pull.bhop.si",
+    "rapidgit.jjda.de5.net",
 ];
-const CACHE_FILE: &str = "proxy-nodes.txt";
-const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-const FALLBACK_NODES: &[&str] = &["gh-proxy.com"];
+
+pub fn node_choices() -> Vec<String> {
+    std::iter::once("自动选择加速节点".to_owned())
+        .chain(EMBEDDED_NODES.iter().map(|node| (*node).to_owned()))
+        .collect()
+}
 
 pub fn node_url(node: &str, url: &str) -> String {
     format!("https://{node}/{url}")
 }
 
-pub fn parse_nodes(source: &str) -> Vec<String> {
-    let mut nodes = Vec::new();
-    for value in source.split("value:").skip(1) {
-        let Some((_, rest)) = value.split_once('"') else {
-            continue;
-        };
-        let Some((node, _)) = rest.split_once('"') else {
-            continue;
-        };
-        let node = node.trim().to_ascii_lowercase();
-        if valid_node(&node) && !nodes.iter().any(|known| known == &node) {
-            nodes.push(node);
-        }
-    }
-    nodes
-}
-
-fn valid_node(node: &str) -> bool {
-    !node.is_empty()
-        && node.len() <= 253
-        && !node.starts_with('.')
-        && !node.ends_with('.')
-        && !node.contains(['/', '\\', ':', '?', '#', '@', ' '])
-        && node
-            .split('.')
-            .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
-}
-
-fn cached_nodes() -> Vec<String> {
-    let Ok(path) = app_data().map(|data| data.join("cache").join(CACHE_FILE)) else {
-        return Vec::new();
-    };
-    let Ok(metadata) = fs::metadata(&path) else {
-        return Vec::new();
-    };
-    let Ok(modified) = metadata.modified() else {
-        return Vec::new();
-    };
-    if SystemTime::now()
-        .duration_since(modified)
-        .unwrap_or(CACHE_MAX_AGE + Duration::from_secs(1))
-        > CACHE_MAX_AGE
-    {
-        return Vec::new();
-    }
-    fs::read_to_string(path)
-        .map(|text| {
-            text.lines()
-                .filter(|line| valid_node(line))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn save_nodes(nodes: &[String]) -> Result<()> {
-    let directory = app_data()?.join("cache");
-    fs::create_dir_all(&directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
-    use std::io::Write;
-    for node in nodes {
-        writeln!(file, "{node}")?;
-    }
-    file.as_file().sync_all()?;
-    file.persist(directory.join(CACHE_FILE))
-        .map_err(|error| error.error)?;
-    Ok(())
-}
-
-async fn download_nodes(report: &Reporter) -> Result<Vec<String>> {
-    let client = Client::builder()
-        .user_agent(concat!(
-            "Menyoo-DX12-Chinese-Installer/",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    for url in NODE_LIST_URLS {
-        report.log(format!("获取 GitHub 加速节点列表：{url}"));
-        let result = report
-            .network(async {
-                let response = client.get(*url).send().await?.error_for_status()?;
-                Ok(response.text().await?)
-            })
-            .await;
-        match result {
-            Ok(text) => {
-                let nodes = parse_nodes(&text);
-                if !nodes.is_empty() {
-                    save_nodes(&nodes)?;
-                    return Ok(nodes);
-                }
-                report.log("节点列表格式无有效域名，将尝试备用地址");
-            }
-            Err(error) => report.log(format!("节点列表下载失败：{error:#}")),
-        }
-    }
-    bail!("无法下载有效的 GitHub 加速节点列表")
-}
-
-pub async fn load_nodes(report: &Reporter) -> Vec<String> {
-    let cached = cached_nodes();
-    if !cached.is_empty() {
-        report.log(format!(
-            "使用缓存的 GitHub 加速节点列表，共 {} 个节点",
-            cached.len()
-        ));
-        return cached;
-    }
-    if let Ok(nodes) = download_nodes(report).await {
-        return nodes;
-    }
-    report.log("节点列表不可用，使用内置 gh-proxy.com 备用节点");
-    FALLBACK_NODES
-        .iter()
-        .map(|node| (*node).to_owned())
-        .collect()
-}
-
-pub fn ordered_urls(url: &str, mirror: bool, nodes: &[String]) -> Vec<String> {
+pub fn ordered_urls(url: &str, mirror: bool, selected: &str) -> Vec<String> {
     let mut urls = Vec::new();
-    let add_node = |urls: &mut Vec<String>, node: &str| {
-        let candidate = node_url(node, url);
-        if !urls.iter().any(|known| known == &candidate) {
-            urls.push(candidate);
-        }
-    };
     if mirror {
-        for node in nodes {
-            add_node(&mut urls, node);
+        if !selected.is_empty() {
+            add_node(&mut urls, selected, url);
+        }
+        for node in EMBEDDED_NODES {
+            if urls.len() >= 7 {
+                break;
+            }
+            add_node(&mut urls, node, url);
         }
         urls.push(url.to_owned());
     } else {
         urls.push(url.to_owned());
-        for node in nodes {
-            add_node(&mut urls, node);
+        if !selected.is_empty() {
+            add_node(&mut urls, selected, url);
+        }
+        for node in EMBEDDED_NODES {
+            if urls.len() >= 8 {
+                break;
+            }
+            add_node(&mut urls, node, url);
         }
     }
     urls
+}
+
+fn add_node(urls: &mut Vec<String>, node: &str, url: &str) {
+    if node.is_empty() {
+        return;
+    }
+    let candidate = node_url(node, url);
+    if !urls.iter().any(|known| known == &candidate) {
+        urls.push(candidate);
+    }
 }
 
 #[cfg(test)]
@@ -165,27 +142,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_and_validates_public_node_list() {
-        let nodes = parse_nodes(
-            r#"{ value: "gh-proxy.com" }, { value: "GH-PROXY.COM" }, { value: "bad/node" }, { value: "gh.example.com" }"#,
-        );
-        assert_eq!(nodes, ["gh-proxy.com", "gh.example.com"]);
-    }
-
-    #[test]
-    fn orders_mirror_nodes_before_official_source() {
-        let nodes = vec!["a.example".into(), "b.example".into()];
+    fn embeds_public_nodes_and_deduplicates_manual_choice() {
+        assert!(EMBEDDED_NODES.contains(&"gh-proxy.com"));
+        assert_eq!(node_choices()[0], "自动选择加速节点");
+        let urls = ordered_urls("https://github.com/a.zip", true, "gh-proxy.com");
+        assert_eq!(urls[0], "https://gh-proxy.com/https://github.com/a.zip");
         assert_eq!(
-            ordered_urls("https://github.com/a.zip", true, &nodes),
-            [
-                "https://a.example/https://github.com/a.zip",
-                "https://b.example/https://github.com/a.zip",
-                "https://github.com/a.zip"
-            ]
+            urls.iter()
+                .filter(|url| **url == node_url("gh-proxy.com", "https://github.com/a.zip"))
+                .count(),
+            1
         );
+        assert!(
+            urls.last()
+                .is_some_and(|url| url == "https://github.com/a.zip")
+        );
+        assert_eq!(urls.len(), 8);
+        let official_first = ordered_urls("https://github.com/a.zip", false, "gh-proxy.com");
+        assert_eq!(official_first[0], "https://github.com/a.zip");
         assert_eq!(
-            ordered_urls("https://github.com/a.zip", false, &nodes)[0],
-            "https://github.com/a.zip"
+            official_first[1],
+            "https://gh-proxy.com/https://github.com/a.zip"
         );
+        assert_eq!(official_first.len(), 8);
     }
 }

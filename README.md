@@ -5,7 +5,7 @@
 也可以从 [Releases](https://github.com/oakboat/menyoo-dx12-cn-installer/releases) 下载 EXE 或带许可证的 ZIP，校验值见同版本 `SHA256SUMS.txt`。
 
 - 安装模式包括单机修改器、在线合作和完整安装。
-- 支持 GitHub 官方直连、公开节点列表加速下载及本地官方 ZIP。节点列表来自 `hubporg/ghproxy-next`，安装器会缓存 24 小时并按顺序尝试节点，失败后回退到官方直连。
+- 支持 GitHub 官方直连、安装器内置的公开节点列表加速下载及本地官方 ZIP。默认按内置列表自动尝试节点，也可以在“加速节点”下拉框手动指定节点，所选节点会优先尝试，失败后继续尝试其他节点并回退到官方直连。节点列表根据 `hubporg/ghproxy-next` 公开列表打包，新增或失效的节点需在更新安装器时同步。
 - 在线下载核对官方文件大小，以及 GitHub API 提供的 SHA-256 摘要。本地 ZIP 校验结构和 x64 DLL。
 - 加载方式包括自动选择、`dxgi.dll`、`version.dll` 和 `mods/MenyooDX12.dll`。mods 模式需要运行程序支持模组加载。
 - 更新沿用已安装的模式和加载方式。配置、收藏和自定义内容的处理沿用上游安装脚本。

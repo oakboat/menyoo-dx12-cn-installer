@@ -11,6 +11,9 @@ pub fn load() -> Result<Options> {
     options.page = options.page.clamp(0, 2);
     options.mode = options.mode.clamp(0, 2);
     options.proxy = options.proxy.clamp(0, 3);
+    if !options.node.is_empty() && !crate::proxy::EMBEDDED_NODES.contains(&options.node.as_str()) {
+        options.node.clear();
+    }
     Ok(options)
 }
 
@@ -38,6 +41,7 @@ mod tests {
             target: "D:\\中文路径".into(),
             proxy: 2,
             open_key: "F4".into(),
+            node: "gh-proxy.com".into(),
             ..options
         };
         save(&options)?;

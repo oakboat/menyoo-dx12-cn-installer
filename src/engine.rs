@@ -126,6 +126,7 @@ pub struct Options {
     pub chaos: bool,
     pub chinese: bool,
     pub open_key: String,
+    pub node: String,
 }
 
 impl Default for Options {
@@ -140,6 +141,7 @@ impl Default for Options {
             chaos: false,
             chinese: true,
             open_key: String::new(),
+            node: String::new(),
         }
     }
 }
@@ -211,18 +213,16 @@ pub fn source_url(url: &str, mirror: bool) -> String {
     }
 }
 
-pub fn latest_release(mirror: bool, report: &Reporter) -> Result<Release> {
+pub fn latest_release(mirror: bool, node: &str, report: &Reporter) -> Result<Release> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(latest_release_async(mirror, report))
+    runtime.block_on(latest_release_async(mirror, node, report))
 }
 
-async fn latest_release_async(mirror: bool, report: &Reporter) -> Result<Release> {
+async fn latest_release_async(mirror: bool, node: &str, report: &Reporter) -> Result<Release> {
     let client = client(Duration::from_secs(45))?;
-    report.progress(0.02, "正在获取加速节点", "下载公开节点列表并检查缓存");
-    let nodes = crate::proxy::load_nodes(report).await;
-    let urls = crate::proxy::ordered_urls(REPO, mirror, &nodes);
+    let urls = crate::proxy::ordered_urls(REPO, mirror, node);
     for url in urls.into_iter().take(12) {
         report.log(format!("检查官方版本：{url}"));
         let result = report
@@ -290,16 +290,22 @@ fn verify_asset(path: &Path, asset: &Asset) -> Result<()> {
     Ok(())
 }
 
-fn download_release(release: &Release, mirror: bool, report: &Reporter) -> Result<PathBuf> {
+fn download_release(
+    release: &Release,
+    mirror: bool,
+    node: &str,
+    report: &Reporter,
+) -> Result<PathBuf> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(download_release_async(release, mirror, report))
+    runtime.block_on(download_release_async(release, mirror, node, report))
 }
 
 async fn download_release_async(
     release: &Release,
     mirror: bool,
+    node: &str,
     report: &Reporter,
 ) -> Result<PathBuf> {
     let asset = official_asset(release)?;
@@ -323,9 +329,7 @@ async fn download_release_async(
         return Ok(destination);
     }
     let client = client(Duration::from_secs(900))?;
-    report.progress(0.05, "正在获取加速节点", "准备下载节点并选择可用源");
-    let nodes = crate::proxy::load_nodes(report).await;
-    let urls = crate::proxy::ordered_urls(&asset.browser_download_url, mirror, &nodes);
+    let urls = crate::proxy::ordered_urls(&asset.browser_download_url, mirror, node);
     let mut last_error = None;
     for (attempt, url) in urls.into_iter().take(8).enumerate() {
         report.control.check()?;
@@ -1189,8 +1193,8 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
                     "使用 GitHub 官方直连"
                 },
             );
-            let release = latest_release(options.mirror, report)?;
-            let zip = download_release(&release, options.mirror, report)?;
+            let release = latest_release(options.mirror, &options.node, report)?;
+            let zip = download_release(&release, options.mirror, &options.node, report)?;
             (zip, release.tag_name)
         } else {
             report.progress(0.48, "正在读取本地安装包", "将校验 ZIP 结构和 x64 DLL");
@@ -1676,6 +1680,7 @@ mod tests {
             chaos: false,
             chinese: true,
             open_key: String::new(),
+            node: String::new(),
         };
         execute(options.clone(), &reporter)?;
         execute(options, &reporter)?;
@@ -1721,6 +1726,7 @@ mod tests {
             chaos: false,
             chinese: false,
             open_key: String::new(),
+            node: String::new(),
         };
         execute(options.clone(), &reporter)?;
         assert!(is_menyoo(&target.join("version.dll"))?);
@@ -1781,6 +1787,7 @@ mod tests {
                 chaos: mode == 2,
                 chinese: true,
                 open_key: "Insert".into(),
+                node: String::new(),
             };
             execute(options.clone(), &reporter)?;
             assert_eq!(installed_mode(&target), Some(mode));

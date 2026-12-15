@@ -63,6 +63,14 @@ fn read_options(ui: &AppWindow, page: i32) -> Options {
         mirror: ui.get_use_mirror(),
         chaos: ui.get_chaos_pack(),
         chinese: ui.get_chinese_menu(),
+        node: if ui.get_node_index() <= 0 {
+            String::new()
+        } else {
+            proxy::EMBEDDED_NODES
+                .get(ui.get_node_index() as usize - 1)
+                .unwrap_or(&"")
+                .to_string()
+        },
         open_key: language::OPEN_KEYS
             .get(ui.get_open_key_index() as usize)
             .unwrap_or(&"")
@@ -120,6 +128,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name("software".into())
         .select()?;
     let ui = AppWindow::new()?;
+    let node_options = proxy::node_choices()
+        .into_iter()
+        .map(Into::into)
+        .collect::<Vec<slint::SharedString>>();
+    ui.set_node_options(node_options.as_slice().into());
     let (sender, receiver) = mpsc::channel::<Event>();
     let state = SharedState::default();
     ui.set_app_version(format!("Rust + Slint  /  v{}", env!("CARGO_PKG_VERSION")).into());
@@ -133,6 +146,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_use_mirror(options.mirror);
             ui.set_chaos_pack(options.chaos);
             ui.set_chinese_menu(options.chinese);
+            ui.set_node_index(
+                options
+                    .node
+                    .as_str()
+                    .is_empty()
+                    .then_some(0)
+                    .or_else(|| {
+                        proxy::EMBEDDED_NODES
+                            .iter()
+                            .position(|node| *node == options.node)
+                            .map(|index| index as i32 + 1)
+                    })
+                    .unwrap_or(0),
+            );
             ui.set_open_key_index(
                 language::OPEN_KEYS
                     .iter()
@@ -314,11 +341,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_status("正在检查版本".into());
         ui.set_progress(0.0);
         let mirror = ui.get_use_mirror();
+        let node = if ui.get_node_index() <= 0 {
+            String::new()
+        } else {
+            proxy::EMBEDDED_NODES
+                .get(ui.get_node_index() as usize - 1)
+                .unwrap_or(&"")
+                .to_string()
+        };
         let sender = release_sender.clone();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<String> {
                 let reporter = Reporter::interactive(sender.clone(), control)?;
-                let release = engine::latest_release(mirror, &reporter)?;
+                let release = engine::latest_release(mirror, &node, &reporter)?;
                 let _ = sender.send(Event::Release(release.tag_name.clone()));
                 Ok(format!("最新官方版本：{}", release.tag_name))
             })();
