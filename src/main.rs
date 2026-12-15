@@ -138,7 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_app_version(format!("Rust + Slint  /  v{}", env!("CARGO_PKG_VERSION")).into());
     match settings::load() {
         Ok(options) => {
-            ui.set_page(options.page);
+            ui.set_page(if options.page == 4 { 3 } else { options.page });
             ui.set_target_path(options.target.into());
             ui.set_zip_path(options.zip.into());
             ui.set_mode_index(options.mode);
@@ -370,12 +370,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        let action_page = if ui.get_page() == 4 { 5 } else { ui.get_page() };
         start_action(
             &ui,
             action_sender.clone(),
             &action_state,
-            read_options(&ui, action_page),
+            read_options(&ui, ui.get_page()),
         );
     });
 
