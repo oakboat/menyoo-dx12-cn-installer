@@ -370,11 +370,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else {
             return;
         };
+        let action_page = if ui.get_page() == 4 { 5 } else { ui.get_page() };
         start_action(
             &ui,
             action_sender.clone(),
             &action_state,
-            read_options(&ui, ui.get_page()),
+            read_options(&ui, action_page),
         );
     });
 

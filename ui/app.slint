@@ -97,9 +97,12 @@ export component AppWindow inherits Window {
                 NavItem { label: "安装 / 切换模式"; selected: root.page == 0; available: !root.busy; clicked => { root.page = 0; } }
                 NavItem { label: "更新 / 修复"; selected: root.page == 1; available: !root.busy; clicked => { root.page = 1; } }
                 NavItem { label: "卸载"; selected: root.page == 2; available: !root.busy; clicked => { root.page = 2; } }
+                NavItem { label: "语言设置"; selected: root.page == 3; available: !root.busy; clicked => { root.page = 3; } }
+                NavItem { label: "菜单打开键"; selected: root.page == 4; available: !root.busy; clicked => { root.page = 4; } }
                 Rectangle { vertical-stretch: 1; background: transparent; }
                 Text { text: "WINDOWS  x64"; color: #829ba8; font-size: 11px; height: 22px; }
                 Text { text: root.app-version; color: #829ba8; font-size: 11px; height: 22px; }
+                Text { text: "QQ群 1036204851"; color: #8fe1c6; font-size: 11px; height: 22px; }
                 Button { text: "项目与许可"; clicked => { root.open-license(); } }
             }
         }
@@ -115,20 +118,20 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     spacing: 6px;
                     Text {
-                        text: root.page == 0 ? "安装 Menyoo DX12" : root.page == 1 ? "更新与修复" : "卸载 Menyoo DX12";
+                        text: root.page == 0 ? "安装 Menyoo DX12" : root.page == 1 ? "更新与修复" : root.page == 2 ? "卸载 Menyoo DX12" : root.page == 3 ? "语言设置" : "菜单打开键";
                         color: #152f3c;
                         font-size: 27px;
                         font-weight: 700;
                     }
                     Text {
-                        text: root.page == 2 ? "卸载前，官方脚本会备份配置与用户数据。" : root.page == 1 ? "沿用已安装的模式与加载方式，保留配置及自定义内容。" : "选择模式和加载方式，将 Menyoo 安装到运行程序旁。";
+                        text: root.page == 2 ? "卸载前，官方脚本会备份配置与用户数据。" : root.page == 1 ? "沿用已安装的模式与加载方式，保留配置及自定义内容。" : root.page == 3 ? "单独修改 Menyoo 菜单语言，保留其他配置。" : root.page == 4 ? "单独修改菜单打开键，重启游戏后生效。" : "选择模式和加载方式，将 Menyoo 安装到运行程序旁。";
                         color: #667c86;
                         font-size: 13px;
                     }
                 }
             }
             Rectangle {
-                height: root.page == 2 ? 270px : 406px;
+                height: root.page == 2 ? 270px : root.page >= 3 ? 330px : 406px;
                 background: #ffffff;
                 border-radius: 10px;
                 border-width: 1px;
@@ -166,7 +169,7 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Text { text: root.inspection; color: #647983; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
                     }
-                    if root.page != 2: HorizontalLayout {
+                    if root.page == 4: HorizontalLayout {
                         spacing: 8px;
                         SectionLabel { text: "菜单打开键"; }
                         ComboBox {
@@ -177,13 +180,13 @@ export component AppWindow inherits Window {
                         Text { text: "当前 " + root.current-open-key; color: #647983; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
                         Button { text: "应用按键"; enabled: !root.busy && root.open-key-index != 0; clicked => { root.set-open-key(); } }
                     }
-                    if root.page != 2: Text {
+                    if root.page == 4: Text {
                         text: "启动器占用 F7 时可选 F4 或 Insert。安装 / 更新时应用，也可单独点击应用按键，重启后生效。";
                         color: #647983;
                         font-size: 11px;
                         wrap: word-wrap;
                     }
-                    if root.page != 2: HorizontalLayout {
+                    if root.page <= 1: HorizontalLayout {
                         spacing: 8px;
                         SectionLabel { text: "加速节点"; }
                         ComboBox {
@@ -203,11 +206,11 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Rectangle { background: transparent; horizontal-stretch: 1; }
                         Button { text: "恢复配置备份"; enabled: !root.busy; clicked => { root.restore-config(); } }
-                        if root.page != 2: Button { text: "菜单设为中文"; enabled: !root.busy; clicked => { root.set-chinese(); } }
+                        if root.page <= 1: Button { text: "菜单设为中文"; enabled: !root.busy; clicked => { root.set-chinese(); } }
                     }
                 }
             }
-            if root.page != 2: Rectangle {
+            if root.page <= 1: Rectangle {
                 height: root.page == 0 ? 256px : 178px;
                 background: #ffffff;
                 border-radius: 10px;
@@ -255,6 +258,64 @@ export component AppWindow inherits Window {
                     Text { text: root.zip-path == "" ? root.download-label : "本地 ZIP · 校验文件结构，使用内置官方安装脚本"; color: #7b8c94; font-size: 11px; }
                 }
             }
+            if root.page == 3: Rectangle {
+                height: 178px;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dce5e6;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    SectionLabel { text: "菜单语言"; }
+                    CheckBox {
+                        text: "将 Menyoo 菜单语言设为简体中文";
+                        checked <=> root.chinese-menu;
+                        enabled: !root.busy;
+                    }
+                    Text {
+                        text: "会先备份 menyooStuff\\menyooConfig.ini，再写入中文语言设置。";
+                        color: #647983;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        Rectangle { background: transparent; horizontal-stretch: 1; }
+                        Button { text: "应用语言设置"; primary: true; enabled: !root.busy; clicked => { root.set-chinese(); } }
+                    }
+                }
+            }
+            if root.page == 4: Rectangle {
+                height: 178px;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dce5e6;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    SectionLabel { text: "菜单打开键"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ComboBox {
+                            model: ["保留当前 / 官方默认", "F4", "F7", "Insert"];
+                            current-index <=> root.open-key-index;
+                            enabled: !root.busy;
+                        }
+                        Text { text: "当前 " + root.current-open-key; color: #647983; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                    Text {
+                        text: "启动器占用 F7 时可选 F4 或 Insert。设置会先备份配置，重启游戏后生效。";
+                        color: #647983;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        Rectangle { background: transparent; horizontal-stretch: 1; }
+                        Button { text: "应用按键设置"; primary: true; enabled: !root.busy && root.open-key-index != 0; clicked => { root.set-open-key(); } }
+                    }
+                }
+            }
             Rectangle {
                 background: #e8f1ee;
                 border-radius: 10px;
@@ -289,9 +350,9 @@ export component AppWindow inherits Window {
                 if root.cancellable: Button { text: "取消"; clicked => { root.cancel-action(); } }
                 if root.can-retry && !root.busy: Button { text: "重试"; clicked => { root.retry-action(); } }
                 Button {
-                    text: root.busy ? "正在处理…" : root.page == 0 ? "开始安装" : root.page == 1 ? "更新 / 修复" : "备份并卸载";
+                    text: root.busy ? "正在处理…" : root.page == 0 ? "开始安装" : root.page == 1 ? "更新 / 修复" : root.page == 2 ? "备份并卸载" : root.page == 3 ? "应用语言设置" : "应用按键设置";
                     primary: true;
-                    enabled: !root.busy;
+                    enabled: !root.busy && (root.page < 3 || (root.page == 3 || root.open-key-index != 0));
                     clicked => { root.start-action(); }
                 }
             }
