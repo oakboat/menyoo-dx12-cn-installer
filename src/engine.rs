@@ -735,6 +735,16 @@ fn mode_label(index: i32) -> &'static str {
     }
 }
 
+fn mode_dll(root: &Path, mode: i32) -> Option<PathBuf> {
+    let bundled = root.join(format!("bins/{}/dxgi.dll", mode_key(mode)));
+    if bundled.is_file() {
+        Some(bundled)
+    } else {
+        let fallback = root.join("dxgi.dll");
+        fallback.is_file().then_some(fallback)
+    }
+}
+
 fn choose_proxy(path: &Path, index: i32) -> Result<&'static str> {
     let selected = match index {
         1 => "dxgi",
@@ -1213,11 +1223,9 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
         } else {
             version
         };
-        let mode_dll = root.join(format!("bins/{}/dxgi.dll", mode_key(mode)));
         ensure!(
-            mode_dll.is_file(),
-            "安装包缺少 {} 对应 DLL，请使用当前完整 Windows x64 Release ZIP",
-            mode_label(mode)
+            mode_dll(&root, mode).is_some(),
+            "安装包未包含有效 DLL，请下载当前完整 Windows x64 Release ZIP"
         );
         if options.chaos && mode != 1 {
             ensure!(
@@ -1309,7 +1317,7 @@ pub fn execute(mut options: Options, report: &Reporter) -> Result<String> {
                 "mods" => "mods/MenyooDX12.dll",
                 _ => "dxgi.dll",
             });
-            let source = root.join(format!("bins/{}/dxgi.dll", mode_key(mode)));
+            let source = mode_dll(&root, mode).context("安装包缺少可用于所选模式的 DLL")?;
             ensure!(
                 digest_file(&dll)? == digest_file(&source)?,
                 "安装后的 DLL 校验失败"
@@ -1418,6 +1426,20 @@ pub fn show_license() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_dll_uses_root_release_fallback_and_prefers_mode_specific_dll() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root_dll = directory.path().join("dxgi.dll");
+        fs::write(&root_dll, b"root release dll")?;
+        assert_eq!(mode_dll(directory.path(), 2), Some(root_dll.clone()));
+
+        let both_dll = directory.path().join("bins/both/dxgi.dll");
+        fs::create_dir_all(both_dll.parent().context("missing parent")?)?;
+        fs::write(&both_dll, b"mode-specific dll")?;
+        assert_eq!(mode_dll(directory.path(), 2), Some(both_dll));
+        Ok(())
+    }
 
     #[test]
     fn open_key_action_works_without_package_or_language_pack() -> Result<()> {
